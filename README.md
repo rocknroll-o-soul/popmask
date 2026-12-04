@@ -1,6 +1,6 @@
 # PopMask
 
-Keep one to three colors in your photos and videos and turn everything else gray. An optional face mask keeps faces gray, so a red or orange pick does not turn skin red or orange.
+Keep one to three colors in your photos and videos and turn everything else gray. The **People** control can keep faces or whole bodies gray (so a red or orange pick does not turn skin red or orange) or keep them in full color (a person in color on a black-and-white scene).
 
 PopMask is a web app. You put it on the internet once (free), open it in Safari on your iPhone, and add it to your Home Screen. After that it opens like a normal app. Nothing you shoot is uploaded anywhere; everything runs on your phone.
 
@@ -36,15 +36,22 @@ Use the Home Screen icon every time. It gives a full-screen camera with no Safar
 ### How to use it
 
 1. Tap up to 3 colors along the bottom. Everything else turns gray. Swipe the row for more colors, or tap **+** for any custom color.
-2. Turn **Face mask** on to keep faces gray. The first time it downloads a small face-detection model, so it needs a connection once; after that it works offline.
-3. The sliders button opens **Adjust**: Color range, Edge softness and Face area.
+2. Tap the **People** button (top left) and pick one mode. Only one is active at a time:
+   - **Off**: only your picked colors decide.
+   - **Face · B&W**: faces stay gray, even if their skin matches a picked color.
+   - **Face · Color**: faces keep their natural color, even if no picked color matches.
+   - **Body · B&W**: whole people (hair, skin, clothes) stay gray.
+   - **Body · Color**: whole people keep natural color. With no colors picked, you get people in color on a black-and-white background.
+
+   The first time you use a mode it downloads a small model, so it needs a connection once; after that it works offline. Body modes use a fast mask for the live preview and a sharper one when you take or edit a photo (the sharper model downloads the first time you take a photo in a Body mode).
+3. The sliders button opens **Adjust**: Color range, Edge softness, and either **Face area** (Face modes) or **Body edge** (Body modes, soft to tight outline).
 4. Tap the shutter. For video, switch to **Video**, tap the shutter to start and again to stop.
 5. On the review screen tap **Save to Photos**, then choose **Save Image** or **Save Video** in the iOS share sheet.
 6. The picture button at the bottom left lets you pick an existing photo or video from your library and apply the effect to it.
 
 ## Updating the app
 
-If you change any file, also change `CACHE = 'popmask-v1'` in `sw.js` to a new name (for example `popmask-v2`). Otherwise phones keep showing the old cached version.
+If you change any file, also change `CACHE = 'popmask-v3'` in `sw.js` to a new name (for example `popmask-v4`). Otherwise phones keep showing the old cached version.
 
 ## Known iOS limitations
 
@@ -54,7 +61,8 @@ If you change any file, also change `CACHE = 'popmask-v1'` in `sw.js` to a new n
 - **Front camera** previews and saves mirrored, like the iOS Camera app.
 - **Camera stops in the background.** If you switch apps and come back, the camera restarts automatically; recording in progress is not kept if the app is backgrounded.
 - **No zoom, flash, or lens switching.** Only front and back cameras are offered.
-- **Face detection** needs one online use to download the library and model (several MB), then is cached. If it cannot load, colors still work and the Face mask button shows "Unavailable".
+- **Face and body detection** need one online use to download the library and models (several MB each), then are cached. If one cannot load, colors still work, People returns to Off and shows "Unavailable"; tap People to retry.
+- **Body masks are approximate.** Live video uses a light model, so edges can shimmer a little; photos use a sharper one. Very busy scenes or partly hidden people may be cut off imperfectly.
 - **iOS clears website data** for sites you do not use for several weeks (Home Screen apps are exempt in most cases). Your color choices could reset, and the offline cache may need refilling.
 - **Camera permission:** if you tapped Don't Allow, open **Settings, Safari, Camera** (and Microphone) and choose Ask or Allow, then reopen PopMask.
 - PopMask needs **iOS 15.4 or newer** for best results; it needs HTTPS, which GitHub Pages provides.
@@ -65,8 +73,9 @@ If you change any file, also change `CACHE = 'popmask-v1'` in `sw.js` to a new n
 | --- | --- |
 | `index.html`, `styles.css` | App screen and styling |
 | `app.js` | State, camera and edit modes, capture, saving |
-| `renderer.js` | WebGL color-pop shader |
-| `faces.js` | Face detection (MediaPipe) and face mask |
+| `renderer.js` | WebGL color-pop shader (including the person mask modes) |
+| `faces.js` | Face detection (MediaPipe), face mask, shared MediaPipe loader |
+| `people.js` | Body segmentation (MediaPipe): live and still person masks |
 | `recorder.js` | Video recording |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Installable app and offline support |
 | `tests/` | Automated tests for developers (not needed to host) |

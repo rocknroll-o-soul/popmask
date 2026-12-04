@@ -1,6 +1,7 @@
 // app.js — state, UI wiring, camera/edit modes, capture and save.
 import { Renderer } from './renderer.js';
 import { FaceDetection, FaceTracker, buildMask } from './faces.js';
+import { PeopleSegmentation } from './people.js';
 import { CanvasRecorder, recordingSupported, tapElementAudio } from './recorder.js';
 
 const $ = (id) => document.getElementById(id);
@@ -34,11 +35,12 @@ function hexToHsv(hex) {
 
 // ---------- State & persistence ----------
 const STORE = 'popmask.v1';
+const PEOPLE_IDS = ['off', 'face-bw', 'face-color', 'body-bw', 'body-color'];
 const state = {
   selected: ['red'],      // ordered by selection time; oldest first
   custom: null,           // '#rrggbb' or null
-  tol: 0.06, soft: 0.03, faceArea: 1.35,
-  faceMask: false,
+  tol: 0.06, soft: 0.03, faceArea: 1.35, bodyEdge: 0.5,
+  people: 'off',          // 'off' | 'face-bw' | 'face-color' | 'body-bw' | 'body-color'
   facing: 'environment',
   capture: 'photo',       // 'photo' | 'video'
 };
@@ -47,13 +49,17 @@ function load() {
     const o = JSON.parse(localStorage.getItem(STORE) || '{}');
     if (Array.isArray(o.selected)) state.selected = o.selected.slice(0, MAX_COLORS);
     if (typeof o.custom === 'string' && /^#[0-9a-f]{6}$/i.test(o.custom)) state.custom = o.custom;
-    for (const k of ['tol', 'soft', 'faceArea']) if (typeof o[k] === 'number') state[k] = o[k];
+    for (const k of ['tol', 'soft', 'faceArea', 'bodyEdge']) if (typeof o[k] === 'number') state[k] = o[k];
+    // v1 stored a boolean faceMask; v2 stores one of the People modes. Anything unrecognised means Off.
+    if ('people' in o) state.people = PEOPLE_IDS.includes(o.people) ? o.people : 'off';
+    else if (o.faceMask === true) state.people = 'face-bw';
   } catch (_) { /* storage unavailable: use defaults */ }
 }
 function save() {
   try {
     localStorage.setItem(STORE, JSON.stringify({
-      selected: state.selected, custom: state.custom, tol: state.tol, soft: state.soft, faceArea: state.faceArea,
+      selected: state.selected, custom: state.custom, tol: state.tol, soft: state.soft, faceArea: state.faceArea, bodyEdge: state.bodyEdge,
+      people: state.people,
     }));
   } catch (_) { /* ignore */ }
 }
@@ -69,8 +75,10 @@ try {
 }
 const faces = new FaceDetection();
 const tracker = new FaceTracker();
+const people = new PeopleSegmentation();
 const maskCanvas = document.createElement('canvas');
-let stillBoxes = [];
+let stillFaces = null;  // face boxes for the edited photo (null = not detected yet)
+let stillBody = null;   // {canvas, max} sharp body mask for the edited photo (null = not computed yet)
 
 // Hidden <video> that receives the camera stream (kept in the DOM: iOS is happier).
 const camVideo = document.createElement('video');
@@ -119,7 +127,8 @@ function applyParams() {
   }).filter((h) => h !== null);
   renderer.setParams({
     hues, tol: state.tol, soft: state.soft,
-    faceOn: state.faceMask && faces.status === 'ready',
+    maskMode: peopleReady() ? peopleInfo().maskMode : 0,
+    edge: peopleKind() === 'body' ? state.bodyEdge : 0, // face ellipses already have soft edges: use them as is
     mirror: state.facing === 'user' && mode() === 'camera',
   });
   requestRender();
@@ -216,82 +225,168 @@ function setCustom(hex, final) {
   applyParams();
 }
 
-// ---------- Face mask ----------
-let faceStatusTimer = 0;
-function setFaceNote(text, cls) {
+// ---------- People (face / body masks) ----------
+// One mode at a time. B&W forces that region gray; Color forces it to keep its natural color.
+const PEOPLE = {
+  'off':        { label: 'Off',          kind: null,   maskMode: 0 },
+  'face-bw':    { label: 'Face · B&W',   kind: 'face', maskMode: 1 },
+  'face-color': { label: 'Face · Color', kind: 'face', maskMode: 2 },
+  'body-bw':    { label: 'Body · B&W',   kind: 'body', maskMode: 1 },
+  'body-color': { label: 'Body · Color', kind: 'body', maskMode: 2 },
+};
+const peopleInfo = () => PEOPLE[state.people] || PEOPLE.off;
+const peopleKind = () => peopleInfo().kind;
+const detectorFor = (kind) => (kind === 'face' ? faces : people);
+function peopleReady() {
+  const k = peopleKind();
+  return !!k && detectorFor(k).status === 'ready';
+}
+
+let noteTimer = 0;
+// The chip keeps its v1 id (#face-status); it now reports for both detectors.
+function setPeopleNote(text, cls) {
   const n = $('face-status');
-  clearTimeout(faceStatusTimer);
+  clearTimeout(noteTimer);
   if (!text) { n.hidden = true; return; }
   n.textContent = text; n.className = 'chip-note' + (cls ? ' ' + cls : ''); n.hidden = false;
-  if (cls !== 'loading') faceStatusTimer = setTimeout(() => { n.hidden = true; }, 5000);
+  if (cls !== 'loading') noteTimer = setTimeout(() => { n.hidden = true; }, 5000);
 }
 
-function updateFaceUI(kind) {
-  const b = $('btn-face'), s = $('face-state');
+/** @param {''|'loading'|'error'} kind */
+function updatePeopleUI(kind = '') {
+  const b = $('btn-people');
   b.classList.remove('error', 'loading');
-  b.setAttribute('aria-pressed', String(state.faceMask && kind !== 'error'));
-  if (kind === 'loading') { b.classList.add('loading'); s.textContent = 'Loading'; }
-  else if (kind === 'error') { b.classList.add('error'); s.textContent = 'Unavailable'; }
-  else s.textContent = state.faceMask ? 'On' : 'Off';
+  if (kind) b.classList.add(kind);
+  const label = kind === 'error' ? 'Unavailable' : peopleInfo().label;
+  $('people-state').textContent = label;
+  b.setAttribute('aria-label', kind === 'error' ? 'People: unavailable, tap to try again' : 'People: ' + label);
+  document.querySelectorAll('#people-list [data-people]').forEach((r) => {
+    r.setAttribute('aria-checked', String(r.dataset.people === state.people));
+  });
+  $('row-face').hidden = peopleKind() !== 'face';
+  $('row-body').hidden = peopleKind() !== 'body';
 }
 
-async function toggleFaceMask() {
-  if (state.faceMask) {
-    state.faceMask = false; setFaceNote(''); updateFaceUI(); applyParams(); return;
-  }
-  state.faceMask = true;
-  if (faces.status !== 'ready') {
-    updateFaceUI('loading');
-    setFaceNote('Loading face detection…', 'loading');
-    try {
-      await faces.load();
-    } catch (e) {
-      console.warn('Face detection failed to load', e);
-      state.faceMask = false;
-      updateFaceUI('error');
-      setFaceNote('Face detection could not load. Colors still work. Tap Face mask to retry.', 'error');
-      applyParams();
-      return;
-    }
-    if (!state.faceMask) return; // toggled off while loading
-  }
-  setFaceNote('');
-  updateFaceUI();
-  if (editKind === 'image') await detectStill();
-  tracker.reset();
-  rebuildMask();
-  applyParams();
-}
-
-async function detectStill() {
-  if (!stillCanvas) return;
+async function ensureDetector(kind) {
+  const d = detectorFor(kind);
+  if (d.status === 'ready') return true;
+  updatePeopleUI('loading');
+  setPeopleNote(kind === 'face' ? 'Loading face detection…' : 'Loading body detection…', 'loading');
   try {
-    stillBoxes = await faces.detectImage(stillCanvas, stillCanvas.width, stillCanvas.height);
-    if (!stillBoxes.length) toast('No faces found in this photo.');
+    await d.load();
+    return true;
   } catch (e) {
-    console.warn(e); stillBoxes = [];
+    console.warn((kind === 'face' ? 'Face' : 'Body') + ' detection failed to load', e);
+    return false;
   }
 }
 
-function currentFaces() { return editKind === 'image' ? stillBoxes : tracker.tracks; }
+let peopleToken = 0;
+/** Select a People mode. The chosen mode stays selected while its model loads; failure reverts to Off. */
+async function setPeople(next) {
+  if (!PEOPLE[next]) next = 'off';
+  const token = ++peopleToken;
+  const prevKind = peopleKind();
+  state.people = next; save();
+  setPeopleNote('');
+  const kind = peopleKind();
+  if (kind !== prevKind) { tracker.reset(); people.reset(); } // only the detector the mode needs keeps running
+  updatePeopleUI(); rebuildMask(); applyParams();
+  if (!kind) return;
 
+  if (!(await ensureDetector(kind))) {
+    if (token !== peopleToken) return;
+    state.people = 'off'; save();
+    updatePeopleUI('error');
+    setPeopleNote(kind === 'face'
+      ? 'Face detection could not load. Colors still work. Tap People to retry.'
+      : 'Body detection could not load. Colors still work. Tap People to retry.', 'error');
+    rebuildMask(); applyParams();
+    return;
+  }
+  if (token !== peopleToken) return; // another mode was picked while loading
+  setPeopleNote('');
+  updatePeopleUI();
+  if (editKind === 'image') await computeStill(token);
+  if (token !== peopleToken) return;
+  tracker.reset();
+  rebuildMask(); applyParams();
+}
+
+/** A persisted mode needs its model once the camera / editor opens. */
+function resumePeople() {
+  const k = peopleKind();
+  if (k && detectorFor(k).status === 'idle') setPeople(state.people);
+}
+
+/** Shows "Processing…" only if the work takes longer than 300 ms. Returns the function that ends it. */
+function processingNote() {
+  let shown = false;
+  const t = setTimeout(() => { shown = true; setPeopleNote('Processing…', 'loading'); }, 300);
+  return () => { clearTimeout(t); if (shown) setPeopleNote(''); };
+}
+
+/** Run the still detection the current mode needs for the edited photo (cached per photo). */
+async function computeStill(token) {
+  const kind = peopleKind();
+  if (!stillCanvas || !kind) return;
+  if (kind === 'face') {
+    if (stillFaces) return;
+    try {
+      stillFaces = await faces.detectImage(stillCanvas, stillCanvas.width, stillCanvas.height);
+    } catch (e) { console.warn(e); stillFaces = []; }
+    if (token === undefined || token === peopleToken) {
+      if (!stillFaces.length) toast('No faces found in this photo.');
+    }
+  } else {
+    if (stillBody) return;
+    const done = processingNote();
+    try {
+      const r = await people.segmentStill(stillCanvas, stillCanvas.width, stillCanvas.height);
+      stillBody = r;
+      if (r.max < 0.2 && (token === undefined || token === peopleToken)) toast('No people found in this photo.');
+    } catch (e) {
+      console.warn('Body segmentation failed on the photo', e);
+      toast('Could not find people in this photo.');
+    } finally { done(); }
+  }
+}
+
+function currentFaces() { return editKind === 'image' ? (stillFaces || []) : tracker.tracks; }
+
+/** Point the shader at the mask for the current mode and source. */
 function rebuildMask() {
   if (!renderer) return;
-  const [w, h] = editKind === 'image' && stillCanvas ? [stillCanvas.width, stillCanvas.height]
-    : [activeVideo.videoWidth || 16, activeVideo.videoHeight || 9];
-  buildMask(maskCanvas, currentFaces(), w / h, state.faceArea);
-  renderer.setFaceMask(maskCanvas);
+  const kind = peopleKind();
+  if (kind === 'face') {
+    const [w, h] = editKind === 'image' && stillCanvas ? [stillCanvas.width, stillCanvas.height]
+      : [activeVideo.videoWidth || 16, activeVideo.videoHeight || 9];
+    buildMask(maskCanvas, currentFaces(), w / h, state.faceArea);
+    renderer.setMask(maskCanvas);
+  } else if (kind === 'body') {
+    renderer.setMask(editKind === 'image' ? (stillBody ? stillBody.canvas : null) : people.canvas);
+  } else {
+    renderer.setMask(null);
+  }
 }
 
 let lastDet = 0;
 function maybeDetect(now) {
-  if (!state.faceMask || faces.status !== 'ready' || editKind === 'image') return;
-  if (now - lastDet < 66) return;
+  const kind = peopleKind();
+  if (!kind || !peopleReady() || editKind === 'image') return;
+  if (now - lastDet < 66) return; // ~15 Hz, not every frame
   lastDet = now;
   try {
-    tracker.update(faces.detectVideo(activeVideo, now), now);
-    rebuildMask();
-  } catch (e) { console.warn('detect failed', e); }
+    if (kind === 'face') {
+      tracker.update(faces.detectVideo(activeVideo, now), now);
+      rebuildMask();
+    } else if (people.updateVideo(activeVideo, now)) {
+      rebuildMask(); // new (or cleared) live mask
+    }
+  } catch (e) {
+    console.warn('detect failed', e);
+    if (kind === 'body' && people.tick(now)) rebuildMask();
+  }
 }
 
 // ---------- Render loop ----------
@@ -371,9 +466,11 @@ async function startCamera() {
   $('start-error').hidden = true;
   renderer.setSource(camVideo, { live: true });
   renderer.setMaxLongSide(state.capture === 'video' ? 1280 : 0);
-  tracker.reset(); stillBoxes = [];
+  tracker.reset(); people.reset(); stillFaces = null; stillBody = null;
+  rebuildMask();
   applyParams();
   startLoop(camVideo);
+  resumePeople();
   showHintOnce();
   return true;
 }
@@ -461,12 +558,42 @@ function toBlob(type, q) {
   return new Promise((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error('Could not encode image'))), type, q));
 }
 
+/**
+ * Body modes: re-run the sharp still segmentation on the frame being captured and render that frame
+ * with it. Returns a function that puts the live camera back, or null to capture with the live mask.
+ */
+async function useSharpMaskForCapture() {
+  const vw = camVideo.videoWidth, vh = camVideo.videoHeight;
+  if (!vw || !vh) return null;
+  const frame = document.createElement('canvas');
+  frame.width = vw; frame.height = vh;
+  frame.getContext('2d').drawImage(camVideo, 0, 0);
+  const done = processingNote();
+  let res;
+  try {
+    res = await people.segmentStill(frame, vw, vh);
+  } catch (e) {
+    console.warn('Sharp mask failed, saving with the live mask', e);
+    return null;
+  } finally { done(); }
+  renderer.setSource(frame, { live: false });
+  renderer.setMask(res.canvas);
+  renderer.render();
+  return () => { renderer.setSource(camVideo, { live: true }); rebuildMask(); };
+}
+
 async function takePhoto() {
   if (!renderer || !renderer.render()) { toast('Camera is not ready yet.'); return; }
+  let restore = null;
   try {
-    const blob = await toBlob('image/jpeg', 0.92);
-    openReview(addCapture(blob, 'photo', 'jpg'));
-  } catch (e) { toast('Could not save the photo: ' + e.message); }
+    if (peopleKind() === 'body' && peopleReady()) restore = await useSharpMaskForCapture();
+    const pending = toBlob('image/jpeg', 0.92); // snapshots the canvas right now
+    if (restore) { restore(); restore = null; }
+    openReview(addCapture(await pending, 'photo', 'jpg'));
+  } catch (e) {
+    if (restore) restore();
+    toast('Could not save the photo: ' + e.message);
+  }
 }
 
 async function toggleRecording() {
@@ -593,7 +720,7 @@ function releaseEdit() {
   stopLoop();
   if (editVideo) { editVideo.pause(); editVideo.removeAttribute('src'); editVideo.load(); editVideo.remove(); editVideo = null; }
   if (editUrl) { URL.revokeObjectURL(editUrl); editUrl = null; }
-  stillCanvas = null; stillBoxes = []; editKind = null;
+  stillCanvas = null; stillFaces = null; stillBody = null; editKind = null;
 }
 
 async function decodeImage(file) {
@@ -625,11 +752,12 @@ async function loadFile(file) {
   $('btn-export').textContent = isVideo ? 'Export video' : 'Save photo';
   $('edit-note').hidden = !isVideo;
   $('progress').hidden = true;
-  tracker.reset();
-  if (state.faceMask && faces.status === 'ready' && !isVideo) await detectStill();
+  tracker.reset(); people.reset();
   rebuildMask();
   applyParams();
   showHintOnce();
+  if (peopleKind() && detectorFor(peopleKind()).status === 'idle') resumePeople();
+  else if (!isVideo) { const t = peopleToken; await computeStill(t); rebuildMask(); applyParams(); }
 }
 
 async function loadEditImage(file) {
@@ -711,7 +839,7 @@ function exportVideo() {
       await new Promise((res) => { if (ev.readyState >= 2 && ev.videoWidth) res(); else ev.onloadeddata = res; });
       renderer.setSource(ev, { live: true });
       startLoop(ev);
-      tracker.reset();
+      tracker.reset(); people.reset();
       ev.currentTime = 0;
       rec = new CanvasRecorder(canvas, tap && tap.track ? [tap.track] : []);
       rec.start();
@@ -758,7 +886,10 @@ $('btn-library').addEventListener('click', pickFile);
 $('btn-pick-other').addEventListener('click', pickFile);
 $('btn-back').addEventListener('click', backToCamera);
 $('btn-flip').addEventListener('click', flipCamera);
-$('btn-face').addEventListener('click', toggleFaceMask);
+$('btn-people').addEventListener('click', openPeopleSheet);
+document.querySelectorAll('#people-list [data-people]').forEach((row) => {
+  row.addEventListener('click', () => { closeSheet($('sheet-people')); setPeople(row.dataset.people); });
+});
 $('btn-settings').addEventListener('click', () => openSheet('sheet-settings'));
 $('btn-thumb').addEventListener('click', openTray);
 $('seg-photo').addEventListener('click', () => setCapture('photo'));
@@ -783,15 +914,21 @@ function bindSlider(id, key) {
     applyParams();
   });
 }
-bindSlider('rng-tol', 'tol'); bindSlider('rng-soft', 'soft'); bindSlider('rng-face', 'faceArea');
+bindSlider('rng-tol', 'tol'); bindSlider('rng-soft', 'soft'); bindSlider('rng-face', 'faceArea'); bindSlider('rng-edge', 'bodyEdge');
+
+function openPeopleSheet() {
+  openSheet('sheet-people');
+  const cur = $('people-list').querySelector('[aria-checked="true"]');
+  if (cur) cur.scrollIntoView({ block: 'nearest' }); // landscape: keep the selected row visible
+}
 
 renderChips();
-updateFaceUI();
+updatePeopleUI();
 updateThumb();
 applyParams();
 
 // Debug / test hook (harmless in production).
-window.__popmask = { renderer, state, faces, tracker, captures, setCapture, openReview, addCapture };
+window.__popmask = { renderer, state, faces, people, tracker, captures, setCapture, openReview, addCapture };
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));

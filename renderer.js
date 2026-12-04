@@ -2,7 +2,9 @@
 //
 // One canvas, one full-screen quad, one fragment shader. The source (live
 // <video>, library <video>, or a canvas holding a still) is uploaded as a
-// texture; a small face-mask canvas is uploaded as a second texture.
+// texture; a small person-mask canvas (white = person/face) is uploaded as a
+// second texture. The mask either forces its region to gray (mode 1) or forces
+// it to keep its natural color (mode 2); see uMaskMode below.
 //
 // All texture uploads are done WITHOUT UNPACK_FLIP_Y: UNPACK_FLIP_Y is ignored
 // for ImageBitmap in some browsers, so instead the vertex shader generates
@@ -22,12 +24,13 @@ const FRAG = `
 precision highp float;
 varying vec2 vUv;
 uniform sampler2D uTex;
-uniform sampler2D uFace;
+uniform sampler2D uMask;
 uniform float uHues[${MAX_TARGETS}];
 uniform int   uCount;
 uniform float uTol;
 uniform float uSoft;
-uniform float uFaceOn;
+uniform int   uMaskMode; // 0 off, 1 force gray, 2 force natural color
+uniform float uEdge;     // 0 = use the mask as is; (0,1] = soft..tight edge curve
 uniform float uMirror;
 
 vec3 rgb2hsv(vec3 c) {
@@ -56,8 +59,16 @@ void main() {
     float k = (1.0 - smoothstep(uTol, uTol + max(uSoft, 0.0001), d)) * chroma;
     keep = max(keep, k);
   }
-  // Face mask forces faces to grayscale even if skin matches a picked hue.
-  keep *= 1.0 - uFaceOn * texture2D(uFace, uv).r;
+  // Person mask: the mask lives in source space, so it is sampled with the same (mirrored) uv.
+  if (uMaskMode > 0) {
+    float m = texture2D(uMask, uv).r;
+    if (uEdge > 0.0) {
+      float w = mix(0.5, 0.03, clamp(uEdge, 0.0, 1.0)); // soft -> tight
+      m = smoothstep(0.5 - w, 0.5 + w, m);
+    }
+    if (uMaskMode == 1) keep *= 1.0 - m;   // B&W: always gray, even if the hue matches
+    else keep = max(keep, m);              // Color: always natural color
+  }
 
   gl_FragColor = vec4(mix(vec3(gray), rgb, keep), 1.0);
 }`;
@@ -103,22 +114,21 @@ export class Renderer {
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
 
     this.u = {};
-    for (const n of ['uTex', 'uFace', 'uHues', 'uCount', 'uTol', 'uSoft', 'uFaceOn', 'uMirror']) {
+    for (const n of ['uTex', 'uMask', 'uHues', 'uCount', 'uTol', 'uSoft', 'uMaskMode', 'uEdge', 'uMirror']) {
       this.u[n] = gl.getUniformLocation(prog, n);
     }
     this.srcTex = this._makeTexture(0);
-    this.faceTex = this._makeTexture(1);
+    this.maskTex = this._makeTexture(1);
     gl.uniform1i(this.u.uTex, 0);
-    gl.uniform1i(this.u.uFace, 1);
-    // 1x1 black face texture so sampling is always valid.
-    this.setFaceMask(null);
+    gl.uniform1i(this.u.uMask, 1);
 
-    this.params = { hues: [], tol: 0.06, soft: 0.03, faceOn: false, mirror: false };
+    // maskMode: 0 off, 1 force gray, 2 force color. faceOn is the v1 spelling of maskMode 1.
+    this.params = { hues: [], tol: 0.06, soft: 0.03, maskMode: 0, faceOn: false, edge: 0, mirror: false };
     this.source = null;
     this.live = false;
     this.srcDirty = true;
-    this.faceDirty = true;
-    this.faceCanvas = null;
+    this.maskDirty = true;
+    this.maskCanvas = null; // null = 1x1 black texture (no person anywhere)
     this.maxLong = 0;
   }
 
@@ -169,14 +179,17 @@ export class Renderer {
     return true;
   }
 
-  /** Update uniforms. Any subset of {hues, tol, soft, faceOn, mirror}. */
+  /** Update uniforms. Any subset of {hues, tol, soft, maskMode, edge, mirror} (faceOn = v1 alias of maskMode 1). */
   setParams(p) { Object.assign(this.params, p); }
 
-  /** Pass a canvas (white = face) or null for "no faces". */
-  setFaceMask(canvas) {
-    this.faceCanvas = canvas;
-    this.faceDirty = true;
+  /** Pass a canvas (white = person/face, source space) or null for "nobody". Re-uploaded on the next render. */
+  setMask(canvas) {
+    this.maskCanvas = canvas;
+    this.maskDirty = true;
   }
+
+  /** v1 name, kept so older callers keep working. */
+  setFaceMask(canvas) { this.setMask(canvas); }
 
   /** Force the next render to re-upload a still source. */
   invalidate() { this.srcDirty = true; }
@@ -199,15 +212,15 @@ export class Renderer {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.source);
       this.srcDirty = false;
     }
-    if (this.faceDirty) {
+    if (this.maskDirty) {
       gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D, this.faceTex);
-      if (this.faceCanvas) {
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.faceCanvas);
+      gl.bindTexture(gl.TEXTURE_2D, this.maskTex);
+      if (this.maskCanvas) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.maskCanvas);
       } else {
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
       }
-      this.faceDirty = false;
+      this.maskDirty = false;
     }
 
     const p = this.params;
@@ -218,7 +231,8 @@ export class Renderer {
     gl.uniform1i(this.u.uCount, n);
     gl.uniform1f(this.u.uTol, p.tol);
     gl.uniform1f(this.u.uSoft, p.soft);
-    gl.uniform1f(this.u.uFaceOn, p.faceOn ? 1 : 0);
+    gl.uniform1i(this.u.uMaskMode, p.maskMode || (p.faceOn ? 1 : 0));
+    gl.uniform1f(this.u.uEdge, p.edge || 0);
     gl.uniform1f(this.u.uMirror, p.mirror ? 1 : 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     return true;

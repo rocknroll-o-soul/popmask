@@ -17,7 +17,13 @@
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <defs>
-    <symbol id="i-face" viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="9.5" cy="10.5" r="1.1" fill="currentColor"/><circle cx="14.5" cy="10.5" r="1.1" fill="currentColor"/><path d="M9 15c1.6 1.4 4.4 1.4 6 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <linearGradient id="g-pop" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff3b4e"/><stop offset=".35" stop-color="#ffd60a"/><stop offset=".65" stop-color="#34c759"/><stop offset="1" stop-color="#2f7bff"/></linearGradient>
+    <symbol id="i-people" viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3 19.5c.4-3.3 2.8-5.2 6-5.2s5.6 1.9 6 5.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M15.5 5.6a3 3 0 0 1 0 5.8M17.5 14.7c2 .6 3.3 2.3 3.5 4.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-p-off" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M6.4 6.4l11.2 11.2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-p-face-bw" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="#9a9aa0"/><circle cx="9.2" cy="10.6" r="1.1" fill="#1c1c20"/><circle cx="14.8" cy="10.6" r="1.1" fill="#1c1c20"/><path d="M8.8 14.6c1.8 1.5 4.6 1.5 6.4 0" fill="none" stroke="#1c1c20" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-p-face-color" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="url(#g-pop)"/><circle cx="9.2" cy="10.6" r="1.1" fill="#1c1c20"/><circle cx="14.8" cy="10.6" r="1.1" fill="#1c1c20"/><path d="M8.8 14.6c1.8 1.5 4.6 1.5 6.4 0" fill="none" stroke="#1c1c20" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-p-body-bw" viewBox="0 0 24 24"><circle cx="12" cy="6.6" r="3.4" fill="#9a9aa0"/><path d="M5.5 21v-4.4c0-3 2.2-5 6.5-5s6.5 2 6.5 5V21z" fill="#9a9aa0"/></symbol>
+    <symbol id="i-p-body-color" viewBox="0 0 24 24"><circle cx="12" cy="6.6" r="3.4" fill="url(#g-pop)"/><path d="M5.5 21v-4.4c0-3 2.2-5 6.5-5s6.5 2 6.5 5V21z" fill="url(#g-pop)"/></symbol>
     <symbol id="i-flip" viewBox="0 0 24 24"><path d="M20 7h-3.2l-1.3-2h-7L7.2 7H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M9 13a3 3 0 0 1 5.2-2M15 13a3 3 0 0 1-5.2 2M14.5 9v2h-2M9.5 17v-2h2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/><circle cx="15" cy="7" r="2.2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="9" cy="17" r="2.2" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
     <symbol id="i-photos" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="9" cy="10" r="1.6" fill="currentColor"/><path d="M4 17l5-4.5 3.5 3 3-2.5 4.5 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></symbol>
@@ -39,8 +45,8 @@
   <header id="topbar">
     <div class="group">
       <button id="btn-back" class="icon-btn edit-only" type="button" aria-label="Back to camera"><svg><use href="#i-back"/></svg></button>
-      <button id="btn-face" class="pill" type="button" aria-pressed="false">
-        <svg><use href="#i-face"/></svg><span>Face mask</span><span class="state" id="face-state">Off</span>
+      <button id="btn-people" class="pill" type="button" aria-haspopup="dialog" aria-label="People: Off">
+        <svg><use href="#i-people"/></svg><span class="state" id="people-state">Off</span>
       </button>
     </div>
     <div class="group">
@@ -85,7 +91,7 @@
       <div class="start-copy">
       <svg class="logo" viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="44" fill="#9a9aa0"/><path d="M60 60 L60 16 A44 44 0 0 1 98.1 38 Z" fill="#ff2d3d"/><circle cx="60" cy="60" r="24" fill="#16161a"/><circle cx="60" cy="60" r="8" fill="#9a9aa0"/></svg>
       <h1>PopMask</h1>
-      <p class="lead">Keep one to three colors. Everything else turns gray. Faces can stay gray too.</p>
+      <p class="lead">Keep one to three colors. Everything else turns gray. Faces or whole people can stay gray or keep their color.</p>
       </div>
       <div class="start-actions">
       <button id="btn-start" class="primary" type="button">Start camera</button>
@@ -104,9 +110,25 @@
         <input id="rng-tol" type="range" min="0.02" max="0.15" step="0.005" value="0.06"></label>
       <label class="slider"><span>Edge softness<small>Blend between color and gray</small></span>
         <input id="rng-soft" type="range" min="0" max="0.10" step="0.005" value="0.03"></label>
-      <label class="slider"><span>Face area<small>How much around each face turns gray</small></span>
+      <label id="row-face" class="slider" hidden><span>Face area<small>How much around each face the People mode covers</small></span>
         <input id="rng-face" type="range" min="1" max="2" step="0.05" value="1.35"></label>
+      <label id="row-body" class="slider" hidden><span>Body edge<small>Soft to tight outline around people</small></span>
+        <input id="rng-edge" type="range" min="0.05" max="1" step="0.05" value="0.5"></label>
       <button class="primary" type="button" data-close>Done</button>
+    </div>
+  </section>
+
+  <!-- People sheet -->
+  <section id="sheet-people" class="sheet" hidden aria-label="People">
+    <div class="sheet-card">
+      <div class="sheet-head"><h2>People</h2><button class="icon-btn" type="button" data-close aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
+      <div id="people-list" class="people-list" role="radiogroup" aria-label="What to do with people">
+        <button class="row" type="button" role="radio" aria-checked="true" data-people="off"><span class="row-icon"><svg><use href="#i-p-off"/></svg></span><span class="row-text"><b>Off</b><small>Only your picked colors decide.</small></span><svg class="row-check"><use href="#i-check"/></svg></button>
+        <button class="row" type="button" role="radio" aria-checked="false" data-people="face-bw"><span class="row-icon"><svg><use href="#i-p-face-bw"/></svg></span><span class="row-text"><b>Face · B&amp;W</b><small>Faces stay gray.</small></span><svg class="row-check"><use href="#i-check"/></svg></button>
+        <button class="row" type="button" role="radio" aria-checked="false" data-people="face-color"><span class="row-icon"><svg><use href="#i-p-face-color"/></svg></span><span class="row-text"><b>Face · Color</b><small>Faces keep natural color.</small></span><svg class="row-check"><use href="#i-check"/></svg></button>
+        <button class="row" type="button" role="radio" aria-checked="false" data-people="body-bw"><span class="row-icon"><svg><use href="#i-p-body-bw"/></svg></span><span class="row-text"><b>Body · B&amp;W</b><small>Whole people stay gray, clothes too.</small></span><svg class="row-check"><use href="#i-check"/></svg></button>
+        <button class="row" type="button" role="radio" aria-checked="false" data-people="body-color"><span class="row-icon"><svg><use href="#i-p-body-color"/></svg></span><span class="row-text"><b>Body · Color</b><small>Whole people keep natural color.</small></span><svg class="row-check"><use href="#i-check"/></svg></button>
+      </div>
     </div>
   </section>
 

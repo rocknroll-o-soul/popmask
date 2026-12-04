@@ -6,6 +6,24 @@
 
 export const MP_VERSION = '1.3.0';
 const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`;
+
+let _visionLoad = null;
+/**
+ * Shared loader for the MediaPipe library + wasm fileset. faces.js and people.js both use it,
+ * so the bundle is fetched and evaluated once. A failure is not cached (the caller may retry).
+ * @returns {Promise<{lib: any, fileset: any}>}
+ */
+export function loadVision() {
+  if (!_visionLoad) {
+    _visionLoad = (async () => {
+      const lib = await import(`${MP_BASE}/vision_bundle.mjs`);
+      const fileset = await lib.FilesetResolver.forVisionTasks(`${MP_BASE}/wasm`);
+      return { lib, fileset };
+    })();
+    _visionLoad.catch(() => { _visionLoad = null; });
+  }
+  return _visionLoad;
+}
 const MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite';
 
@@ -32,8 +50,7 @@ export class FaceDetection {
     this.status = 'loading';
     this._loading = (async () => {
       try {
-        this._lib = await import(`${MP_BASE}/vision_bundle.mjs`);
-        this._fileset = await this._lib.FilesetResolver.forVisionTasks(`${MP_BASE}/wasm`);
+        ({ lib: this._lib, fileset: this._fileset } = await loadVision());
         this._video = await this._create('VIDEO');
         this.status = 'ready';
       } catch (e) {
