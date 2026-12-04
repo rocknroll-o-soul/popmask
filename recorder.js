@@ -35,15 +35,42 @@ export class CanvasRecorder {
     this.mime = this.rec.mimeType || mime || 'video/mp4';
     this.chunks = [];
     this.startedAt = 0;
-    this.rec.ondataavailable = (e) => { if (e.data && e.data.size) this.chunks.push(e.data); };
+    this.frozen = false; // true once the result has been taken with blobNow(): later chunks are ignored
+    this.rec.ondataavailable = (e) => { if (!this.frozen && e.data && e.data.size) this.chunks.push(e.data); };
   }
 
-  start() {
+  /** @param {number} timeslice ms between chunks (0 = one chunk at stop). Camera recordings pass 1000 so a clip survives the app being frozen. */
+  start(timeslice = 0) {
     this.startedAt = performance.now();
-    this.rec.start(); // no timeslice: iOS fragments badly with small slices
+    if (timeslice > 0) this.rec.start(timeslice); else this.rec.start();
   }
 
   get elapsed() { return this.startedAt ? (performance.now() - this.startedAt) / 1000 : 0; }
+
+  /**
+   * Stop right now, without waiting for anything: ask for the last data and stop, both synchronously, and end the
+   * video track. Used when the app goes to the background (iOS may freeze the page a moment later). The chunks that
+   * arrived so far are in this.chunks; blobNow() assembles them.
+   */
+  halt() {
+    if (this.rec.state !== 'inactive') {
+      try { this.rec.requestData(); } catch (_) { /* ignore */ }
+      try { this.rec.stop(); } catch (_) { /* ignore */ }
+    }
+    this.stream.getVideoTracks().forEach((t) => t.stop());
+  }
+
+  /** Call fn when the recorder reports that it has stopped (it may never, if iOS freezes the page first). */
+  onStopped(fn) { this.rec.addEventListener('stop', fn, { once: true }); }
+
+  /** From now on chunks that arrive late are ignored (the result has been taken). */
+  freeze() { this.frozen = true; }
+
+  /** The clip from the chunks gathered so far. */
+  blobNow() {
+    const type = (this.mime || 'video/mp4').split(';')[0];
+    return { blob: new Blob(this.chunks, { type }), mime: type, ext: extForMime(type) };
+  }
 
   /** @returns {Promise<{blob: Blob, mime: string, ext: string}>} */
   stop() {

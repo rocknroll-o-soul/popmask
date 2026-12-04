@@ -58,9 +58,18 @@ Use the Home Screen icon every time. It gives a full-screen camera with no Safar
    For photos there is also **Save max quality** (the outlined button under it). **Save to Photos** gives a standard JPEG (small file). **Save max quality** gives the same picture as a full-size, lossless PNG (a much bigger file, roughly 20 to 30 MB for a 12 megapixel photo). It shows "Preparing max quality…" for a second or two while the PNG is made, and the caption under it shows the size. PopMask keeps max quality for your 3 most recent photos in the session; older ones say "Max quality no longer available". Videos only have the normal Save button.
 9. The picture button at the bottom left lets you pick an existing photo or video from your library and apply the effect to it.
 
+## If you leave the app
+
+iOS freezes a web app the moment you switch apps or lock the phone. PopMask rescues what it can:
+
+- **Recording:** the clip is stopped and kept (it is collected every second, so at most the last moment is lost). When you come back the camera restarts and the clip opens for review with a note. A clip shorter than half a second is dropped.
+- **Exporting a library video:** the export is cancelled (a half export is useless). Back in PopMask, a card says "Export stopped when you left the app" with **Start export again** and **Dismiss**. Keep PopMask open until the export finishes.
+- **Screen stays awake** while recording or exporting (where the iPhone supports it).
+- **Unsaved photos and videos are remembered** (up to 10, 300 MB, 7 days; max quality PNG only for the 3 newest photos), even if iOS closes the app. A dot on the thumbnail means something is not saved to Photos yet, and once per launch a message tells you how many. A capture counts as saved once the iOS share sheet reports success. Discard deletes it for good. If the phone blocks this storage, PopMask keeps working and just forgets captures when closed.
+
 ## Updating the app
 
-If you change any file, also change `CACHE = 'popmask-v5'` in `sw.js` to a new name (for example `popmask-v6`). Otherwise phones keep showing the old cached version.
+If you change any file, also change `CACHE = 'popmask-v6'` in `sw.js` to a new name (for example `popmask-v7`). Otherwise phones keep showing the old cached version.
 
 ## Known iOS limitations
 
@@ -72,7 +81,7 @@ If you change any file, also change `CACHE = 'popmask-v5'` in `sw.js` to a new n
 - **Background blur costs speed.** It adds two small blur passes and the body detector to every frame (plus the face detector in a Face mode), so older iPhones may preview a bit slower. Saved photos use a larger blur buffer than the live view but the same look.
 - **Press and hold** on iPhone: the picture ignores the long-press menu, but check it feels right on your phone.
 - **Front camera** previews and saves mirrored, like the iOS Camera app.
-- **Camera stops in the background.** If you switch apps and come back, the camera restarts automatically; recording in progress is not kept if the app is backgrounded.
+- **Camera stops in the background.** If you switch apps and come back, the camera restarts automatically. See "If you leave the app" below for what happens to a recording or export.
 - **No zoom, flash, or lens switching.** Only front and back cameras are offered.
 - **Face and body detection** need one online use to download the library and models (several MB each), then are cached. If one cannot load, colors still work, People returns to Off and shows "Unavailable"; tap People to retry.
 - **Body masks are approximate.** Live video uses a light model, so edges can shimmer a little; photos use a sharper one. Very busy scenes or partly hidden people may be cut off imperfectly.

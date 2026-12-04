@@ -3,6 +3,7 @@ import { Renderer, releaseRender, renderLost, TONES, toneRgb } from './renderer.
 import { FaceDetection, FaceTracker, buildMask } from './faces.js';
 import { PeopleSegmentation } from './people.js';
 import { CanvasRecorder, recordingSupported, tapElementAudio } from './recorder.js';
+import { CaptureStore } from './store.js';
 
 const $ = (id) => document.getElementById(id);
 const appEl = $('app');
@@ -135,7 +136,7 @@ let editKind = null;    // 'image' | 'video' | null
 let editUrl = null;
 let editVideo = null;
 let stillCanvas = null;
-let exporting = null;   // {cancel: bool} while exporting a library video
+let exporting = null;   // {cancel, interrupted, abortNow, wake} while exporting a library video
 let streamProfile = null; // 'photo' | 'video': which constraint set opened the current camera stream
 let photoLong = 0;        // long side (px) of the stream the Photo profile got; > PREVIEW_MAX means Video mode should reopen a smaller one
 
@@ -817,6 +818,7 @@ async function startCamera() {
   resumePeople();
   resumeBlur();
   showHintOnce();
+  maybeRemind();
   return true;
 }
 
@@ -833,12 +835,130 @@ async function flipCamera() {
   if (!ok) { state.facing = state.facing === 'user' ? 'environment' : 'user'; }
 }
 
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState !== 'visible' || mode() !== 'camera') return;
-  const track = stream && stream.getVideoTracks()[0];
-  if (!track || track.readyState === 'ended') startCamera();
-  else camVideo.play().catch(() => {});
-});
+// ---------- Screen wake lock (recording and exporting) ----------
+// The screen must not dim or lock while a clip is being filmed or exported: iOS would suspend the page. The browser
+// releases the lock itself whenever the page is hidden, so it is asked for again when the page is visible again.
+let wakeLock = null;
+let wakeInfoShown = false;
+let wakePending = false;
+const wakeWanted = () => !!recorder || !!exporting;
+
+async function acquireWakeLock() {
+  if ((wakeLock && !wakeLock.released) || wakePending) return;
+  if (!navigator.wakeLock || typeof navigator.wakeLock.request !== 'function') {
+    if (!wakeInfoShown) { wakeInfoShown = true; console.info('Screen wake lock is not supported here'); }
+    return;
+  }
+  wakePending = true;
+  try {
+    const lock = await navigator.wakeLock.request('screen');
+    if (!wakeWanted()) { try { const p = lock.release(); if (p && p.catch) p.catch(() => {}); } catch (_) { /* ignore */ } return; } // finished while asking
+    wakeLock = lock;
+    if (lock.addEventListener) lock.addEventListener('release', () => { if (wakeLock === lock) wakeLock = null; });
+  } catch (e) { console.info('Screen wake lock was not granted', (e && e.name) || e); }
+  finally { wakePending = false; }
+}
+
+function releaseWakeLock() {
+  const lock = wakeLock; wakeLock = null;
+  if (!lock) return;
+  try { const p = lock.release(); if (p && p.catch) p.catch(() => {}); } catch (_) { /* ignore */ }
+}
+
+/** Hold the lock exactly while something is being recorded or exported. */
+function syncWakeLock() {
+  if (wakeWanted() && document.visibilityState === 'visible') acquireWakeLock(); else if (!wakeWanted()) releaseWakeLock();
+}
+
+// ---------- Leaving the app ----------
+// iOS suspends a web app (and kills the camera) the moment it is backgrounded. Everything that can be rescued is rescued
+// on the way out, synchronously where it matters, and presented when the app comes back.
+const MIN_CLIP_S = 0.5;       // a clip shorter than this is not worth keeping
+let interrupted = null;       // a recording cut off by leaving the app: {r, dur, cap, settled}
+let exportInterrupted = false; // the library-video export of the current edit session was cut off
+
+function onBackground() {
+  if (recorder) interruptRecording();
+  if (exporting) interruptExport();
+  syncWakeLock();
+}
+
+/** Stop the camera recording NOW and keep what was filmed (the chunks collected so far, plus the final one if it arrives). */
+function interruptRecording() {
+  const r = recorder; recorder = null;
+  const dur = r.elapsed;
+  resetRecordingUi();
+  r.halt();     // requestData() + stop(), synchronously
+  stopMic();    // the microphone is released while away
+  const it = interrupted = { r, dur, cap: null, settled: false, stopped: null };
+  it.stopped = new Promise((res) => r.onStopped(() => { settleInterrupted(it, true); res(); }));
+  settleInterrupted(it, false); // whatever the timeslice chunks hold is kept right away (and persisted)
+}
+
+/** Turn the interrupted recording into a capture; `final` = nothing more will arrive (it stopped, or the app is back). */
+function settleInterrupted(it, final) {
+  if (it.settled) return;
+  if (final) { it.settled = true; it.r.freeze(); }
+  const out = it.r.blobNow();
+  if (it.dur < MIN_CLIP_S || !out.blob.size) return; // nothing worth keeping (yet)
+  if (!it.cap) it.cap = addCapture(out.blob, 'video', out.ext);
+  else if (out.blob.size > it.cap.file.size) replaceCaptureFile(it.cap, out.blob); // the last chunk arrived after the first save
+}
+
+async function finishInterrupted(it) {
+  if (it.cap && captures.includes(it.cap)) {
+    openReview(it.cap);
+    toast("Recording stopped when you left the app — here's what was filmed.", 5000);
+  } else {
+    toast('Recording stopped when you left the app.', 4000);
+  }
+  if (state.capture === 'video' && !micStream) { // the microphone was released: get it back for the next clip
+    try { micStream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (e) { console.warn('Microphone is unavailable after returning', e); }
+  }
+}
+
+/** Cancel the library-video export NOW: stop the recorder, pause the clip, release the audio, throw the partial output away. */
+function interruptExport() {
+  const job = exporting;
+  if (!job || job.interrupted) return;
+  job.interrupted = true; job.cancel = true;
+  if (job.abortNow) job.abortNow();
+}
+
+/** "Export stopped" card on the edit screen: shown when the app is visible again and the export was cut off. */
+function updateExportBanner() {
+  const show = exportInterrupted && editKind === 'video' && !exporting && mode() === 'edit' && document.visibilityState === 'visible';
+  $('export-banner').hidden = !show;
+  $('edit-note').hidden = editKind !== 'video' || show;
+}
+
+let foregrounding = false;
+async function onForeground() {
+  if (document.visibilityState !== 'visible' || foregrounding) return;
+  foregrounding = true;
+  try {
+    syncWakeLock();
+    const it = interrupted;
+    if (it) {
+      // The recorder normally reports "stop" within a moment (that delivers the last chunk). If it does not, use what has arrived.
+      if (!it.settled) await Promise.race([it.stopped, new Promise((res) => setTimeout(res, 400))]);
+      settleInterrupted(it, true); interrupted = null;
+    }
+    if (mode() === 'camera') {
+      const track = stream && stream.getVideoTracks()[0];
+      if (!track || track.readyState === 'ended') await startCamera();
+      else camVideo.play().catch(() => {});
+    }
+    if (it) await finishInterrupted(it);
+    updateExportBanner();
+  } finally { foregrounding = false; }
+}
+
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') onBackground(); else onForeground(); });
+window.addEventListener('pagehide', onBackground);
+document.addEventListener('freeze', onBackground);
+window.addEventListener('pageshow', onForeground);
+document.addEventListener('resume', onForeground);
 
 // ---------- Capture mode (photo / video) ----------
 async function setCapture(kind) {
@@ -868,11 +988,14 @@ function stopMic() {
   if (micStream) { micStream.getTracks().forEach((t) => t.stop()); micStream = null; }
 }
 
-// ---------- Captures (in-memory tray) ----------
+// ---------- Captures (tray; kept in IndexedDB so unsaved ones survive the app being closed) ----------
+// A capture: {id, kind, file, url, thumb, hq, createdAt, saved}. `saved` = the share sheet was used successfully.
+// Persistence (store.js) is a copy: every write is async and best effort, memory stays the source of truth in a session.
 const captures = [];
 const MAX_CAPTURES = 10;
 const HQ_KEEP = 3;      // only this many of the most recent photos keep their max-quality data (a 12 MP PNG is ~25 MB)
 let reviewing = null;
+const store = new CaptureStore();
 
 function stamp() {
   const d = new Date(), p = (n) => String(n).padStart(2, '0');
@@ -893,18 +1016,123 @@ function snapshotThumb() {
  */
 function addCapture(blob, kind, ext, hq = null) {
   const file = new File([blob], `PopMask_${stamp()}.${ext}`, { type: blob.type });
-  const cap = { id: Date.now() + Math.random(), kind, file, url: URL.createObjectURL(file), thumb: snapshotThumb(), hq: kind === 'photo' ? hq : null };
+  const cap = { id: Date.now() + Math.random(), kind, file, url: URL.createObjectURL(file), thumb: snapshotThumb(), hq: kind === 'photo' ? hq : null, createdAt: Date.now(), saved: false };
   if (cap.hq) cap.hq.name = file.name.replace(/\.[^.]+$/, '_max.png');
   captures.unshift(cap);
   while (captures.length > MAX_CAPTURES) dropCapture(captures.pop());
   enforceHqRetention();
   updateThumb();
+  persistCapture(cap);
   return cap;
 }
 
-function dropCapture(cap) {
+/** @param {boolean} forget also delete it from IndexedDB (false when the store already removed it) */
+function dropCapture(cap, forget = true) {
   URL.revokeObjectURL(cap.url);
   releaseHq(cap);
+  if (forget) store.remove(cap.id);
+}
+
+/** A recording that grew after its first save (the last chunk arrived): swap the file and store it again. */
+function replaceCaptureFile(cap, blob) {
+  URL.revokeObjectURL(cap.url);
+  cap.file = new File([blob], cap.file.name, { type: blob.type });
+  cap.url = URL.createObjectURL(cap.file);
+  persistCapture(cap);
+}
+
+function persistCapture(cap) {
+  store.put({ id: cap.id, kind: cap.kind, ext: cap.file.name.split('.').pop(), mime: cap.file.type, name: cap.file.name, createdAt: cap.createdAt,
+    blob: cap.file, thumb: cap.thumb, saved: cap.saved }).then(onPruned);
+}
+
+/** The store threw some captures out (size cap / age): the tray follows, except for the one on screen. */
+function onPruned(res) {
+  if (!res || !res.del) return;
+  let changed = false;
+  for (const id of res.del) {
+    const i = captures.findIndex((c) => c.id === id);
+    if (i < 0 || captures[i] === reviewing) continue;
+    dropCapture(captures.splice(i, 1)[0], false); changed = true;
+  }
+  if (changed) updateThumb();
+}
+
+/** The share sheet reported success: the capture counts as saved (iOS cannot say whether Save Image was picked). */
+function markSaved(cap) {
+  if (cap.saved) return;
+  cap.saved = true;
+  store.markSaved(cap.id);
+  updateThumb();
+}
+
+function capFromRecord(r) {
+  const file = new File([r.blob], r.name || `PopMask_${stamp()}.${r.ext || 'jpg'}`, { type: r.mime || r.blob.type });
+  let hq = null;
+  if (r.kind === 'photo') {
+    hq = { state: 'gone', canvas: null, blob: null, file: null, url: null, name: '', w: 0, h: 0, cancelled: false };
+    if (r.hq instanceof Blob) {
+      const name = r.hqName || file.name.replace(/\.[^.]+$/, '_max.png');
+      hq = { state: 'ready', canvas: null, blob: r.hq, file: new File([r.hq], name, { type: 'image/png' }), url: null, name, w: r.hqW || 0, h: r.hqH || 0, cancelled: false };
+    }
+  }
+  return { id: r.id, kind: r.kind, file, url: URL.createObjectURL(file), thumb: typeof r.thumb === 'string' ? r.thumb : '', hq, createdAt: r.createdAt, saved: !!r.saved };
+}
+
+/** A thumbnail for a restored capture that has none stored: decoded from its blob, off the critical path. */
+async function ensureThumb(cap) {
+  if (cap.thumb) return;
+  const c = document.createElement('canvas');
+  try {
+    let w, h, src, done = () => {};
+    if (cap.kind === 'photo') {
+      const b = await createImageBitmap(cap.file); src = b; w = b.width; h = b.height; done = () => b.close();
+    } else {
+      const v = document.createElement('video');
+      v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = cap.url;
+      await new Promise((res, rej) => { v.onloadeddata = res; v.onerror = () => rej(new Error('video decode error')); setTimeout(() => rej(new Error('timed out')), 4000); });
+      src = v; w = v.videoWidth; h = v.videoHeight; done = () => { v.removeAttribute('src'); v.load(); };
+    }
+    const k = 160 / Math.max(w, h);
+    c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(h * k));
+    c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+    done();
+    cap.thumb = c.toDataURL('image/jpeg', 0.6);
+  } catch (e) {
+    console.warn('Could not make a thumbnail for a saved capture', e);
+    c.width = c.height = 8; const g = c.getContext('2d'); g.fillStyle = '#2a2a30'; g.fillRect(0, 0, 8, 8);
+    cap.thumb = c.toDataURL('image/png');
+  }
+  updateThumb();
+}
+
+let reminderCount = 0, reminderKinds = '', reminded = false;
+/** Once per app launch, the first time the camera is up: say how many captures from last time were never saved. */
+function maybeRemind() {
+  if (reminded || !reminderCount || mode() !== 'camera') return;
+  reminded = true;
+  const n = reminderCount;
+  const what = reminderKinds === 'photo' ? (n === 1 ? 'photo' : 'photos') : reminderKinds === 'video' ? (n === 1 ? 'video' : 'videos') : 'photos and videos';
+  toast(`You have ${n} unsaved ${what} \u2014 tap the thumbnail to save ${n === 1 ? 'it' : 'them'}.`, 6000);
+}
+
+/** Load what an earlier launch left behind into the tray. */
+async function restoreCaptures() {
+  const recs = await store.loadAll();
+  const fresh = [];
+  for (const r of recs) if (!captures.some((c) => c.id === r.id)) fresh.push(capFromRecord(r));
+  if (fresh.length) {
+    captures.push(...fresh);
+    captures.sort((a, b) => b.createdAt - a.createdAt);
+    while (captures.length > MAX_CAPTURES) dropCapture(captures.pop());
+    enforceHqRetention();
+  }
+  const unsaved = fresh.filter((c) => !c.saved && captures.includes(c));
+  reminderCount = unsaved.length;
+  reminderKinds = unsaved.every((c) => c.kind === unsaved[0].kind) && unsaved.length ? unsaved[0].kind : 'mixed';
+  updateThumb();
+  fresh.forEach((c) => { if (captures.includes(c)) ensureThumb(c); });
+  maybeRemind();
 }
 
 // ---------- Max quality (full-size lossless PNG) ----------
@@ -941,7 +1169,7 @@ function enforceHqRetention() {
   let photos = 0;
   for (const c of captures) {
     if (c.kind !== 'photo' || !c.hq) continue;
-    if (++photos > HQ_KEEP) releaseHq(c);
+    if (++photos > HQ_KEEP && c.hq.state !== 'gone') { releaseHq(c); store.clearHq(c.id); }
   }
 }
 
@@ -970,6 +1198,7 @@ async function encodeHq(cap) {
     hq.blob = blob;
     hq.file = new File([blob], hq.name, { type: 'image/png' });
     hq.state = 'ready';
+    if (captures.includes(cap)) store.setHq(cap.id, blob, hq.w, hq.h, hq.name).then(onPruned); // the PNG is kept too (3 newest photos)
   } catch (e) {
     if (hq.cancelled) return;
     console.warn('Max quality PNG could not be prepared', e);
@@ -1012,7 +1241,10 @@ function updateThumb() {
   const has = captures.length > 0;
   $('btn-thumb').hidden = !has;
   $('thumb-spacer').hidden = has;
-  if (has) $('thumb-img').src = captures[0].thumb;
+  if (has) { const t = captures[0].thumb; if (t) $('thumb-img').src = t; else $('thumb-img').removeAttribute('src'); }
+  const unsaved = captures.filter((c) => !c.saved).length; // a dot on the thumbnail: something here is not in Photos yet
+  $('thumb-dot').hidden = !unsaved;
+  $('btn-thumb').setAttribute('aria-label', unsaved ? `Recent captures, ${unsaved} not saved yet` : 'Recent captures');
 }
 
 function toBlob(type, q, cv = canvas) { return canvasToBlob(cv, type, q); }
@@ -1076,10 +1308,11 @@ async function toggleRecording() {
   try {
     renderer.render();
     recorder = new CanvasRecorder(canvas, micStream ? micStream.getAudioTracks() : []);
-    recorder.start();
+    recorder.start(1000); // a chunk every second: if iOS freezes the page, everything up to the last second is already collected
   } catch (e) {
     recorder = null; toast('Could not start recording: ' + e.message); return;
   }
+  syncWakeLock();
   applyBypass(); // the recorder films the canvas: the original must never be shown while recording
   $('btn-shutter').classList.add('recording');
   $('btn-shutter').setAttribute('aria-label', 'Stop recording');
@@ -1092,14 +1325,20 @@ async function toggleRecording() {
   tick(); recTimer = setInterval(tick, 250);
 }
 
-async function stopRecording() {
-  const r = recorder; recorder = null;
+/** Shutter, timer and the buttons a recording locks go back to normal (the recorder is already null). */
+function resetRecordingUi() {
   applyBypass();
+  syncWakeLock();
   clearInterval(recTimer);
   $('rec-timer').hidden = true;
   $('btn-shutter').classList.remove('recording');
   $('btn-shutter').setAttribute('aria-label', 'Start recording');
   for (const id of ['btn-flip', 'btn-library', 'seg-photo', 'seg-video']) $(id).disabled = false;
+}
+
+async function stopRecording() {
+  const r = recorder; recorder = null;
+  resetRecordingUi();
   try {
     const { blob, ext } = await r.stop();
     if (!blob.size) throw new Error('The recording was empty');
@@ -1164,7 +1403,7 @@ function shareFile(cap, file, getUrl) {
   if (!ok) { showFallback(cap, 'Saving straight to Photos is not available here.', file, getUrl); return; }
   let p;
   try { p = navigator.share(data); } catch (e) { showFallback(cap, 'The share sheet could not open.', file, getUrl); return; }
-  Promise.resolve(p).catch((e) => {
+  Promise.resolve(p).then(() => markSaved(cap), (e) => {
     if (e && e.name === 'AbortError') return; // user closed the share sheet: not an error
     showFallback(cap, 'The share sheet could not open.', file, getUrl);
   });
@@ -1197,13 +1436,14 @@ function openTray() {
   captures.forEach((c) => {
     const b = document.createElement('button');
     b.type = 'button'; b.className = 'tray-item';
-    b.setAttribute('aria-label', (c.kind === 'photo' ? 'Photo ' : 'Video ') + c.file.name);
-    b.innerHTML = '<img alt=""><span class="badge"></span>';
-    b.querySelector('img').src = c.thumb;
+    b.setAttribute('aria-label', (c.kind === 'photo' ? 'Photo ' : 'Video ') + c.file.name + (c.saved ? '' : ', not saved yet'));
+    b.innerHTML = '<img alt=""><span class="badge"></span>' + (c.saved ? '' : '<i class="badge-dot" aria-hidden="true"></i>');
+    if (c.thumb) b.querySelector('img').src = c.thumb;
     b.querySelector('.badge').textContent = c.kind === 'photo' ? 'Photo' : 'Video';
     b.addEventListener('click', () => { closeSheet($('sheet-tray')); openReview(c); });
     grid.appendChild(b);
   });
+  $('tray-note').hidden = !captures.some((c) => !c.saved);
   openSheet('sheet-tray');
 }
 
@@ -1213,6 +1453,7 @@ function releaseEdit() {
   if (editVideo) { editVideo.pause(); editVideo.removeAttribute('src'); editVideo.load(); editVideo.remove(); editVideo = null; }
   if (editUrl) { URL.revokeObjectURL(editUrl); editUrl = null; }
   stillCanvas = null; stillFaces = null; stillBody = null; editKind = null;
+  exportInterrupted = false; $('export-banner').hidden = true; // a new edit session starts clean
 }
 
 async function decodeImage(file) {
@@ -1242,7 +1483,7 @@ async function loadFile(file) {
   setMode('edit');
   $('start-error').hidden = true;
   $('btn-export').textContent = isVideo ? 'Export video' : 'Save photo';
-  $('edit-note').hidden = !isVideo;
+  updateExportBanner();
   $('progress').hidden = true;
   tracker.reset(); people.reset();
   rebuildMask();
@@ -1312,8 +1553,10 @@ let exportVid = null;
 /** Real-time export: replay the clip once through the pipeline while recording the canvas. */
 function exportVideo() {
   if (!recordingSupported(canvas)) { toast('Video export is not supported on this browser.'); return; }
-  const job = { cancel: false };
+  const job = { cancel: false, interrupted: false, abortNow: null, wake: null };
   exporting = job;
+  exportInterrupted = false; updateExportBanner();
+  syncWakeLock(); // the export (and its progress screen) keeps the screen awake
   applyBypass(); // an export films the canvas: never the original
   const preview = editVideo;
   preview.pause();
@@ -1327,16 +1570,24 @@ function exportVideo() {
   const tap = tapElementAudio(ev);
   const playP = ev.play();
   exportVid = ev;
+  let rec = null;
+  // Leaving the app: everything is stopped synchronously (iOS may freeze the page a moment later); the partial output is dropped.
+  job.abortNow = () => {
+    try { ev.pause(); } catch (_) { /* ignore */ }
+    if (rec) rec.halt();
+    if (tap) tap.close();
+    if (job.wake) job.wake();
+  };
 
   $('btn-export').textContent = 'Cancel export';
   $('progress').hidden = false; $('progress').firstElementChild.style.width = '0%';
   for (const id of ['btn-back', 'btn-pick-other']) $(id).disabled = true;
 
   (async () => {
-    let rec = null;
     try {
       await playP;
       await new Promise((res) => { if (ev.readyState >= 2 && ev.videoWidth) res(); else ev.onloadeddata = res; });
+      if (job.cancel) return;
       renderer.setSource(ev, { live: true });
       startLoop(ev);
       tracker.reset(); people.reset();
@@ -1344,11 +1595,14 @@ function exportVideo() {
       rec = new CanvasRecorder(canvas, tap && tap.track ? [tap.track] : []);
       rec.start();
       await new Promise((res) => {
+        job.wake = res;
         ev.onended = res;
         const poll = setInterval(() => { if (job.cancel) { clearInterval(poll); res(); } }, 200);
         ev.addEventListener('ended', () => clearInterval(poll));
+        if (job.cancel) res();
       });
       ev.pause();
+      if (job.cancel) { rec.halt(); rec = null; return; } // cancelled or interrupted: a partial export is useless
       const out = await rec.stop();
       rec = null;
       if (!job.cancel) {
@@ -1358,17 +1612,20 @@ function exportVideo() {
     } catch (e) {
       console.warn('export failed', e);
       if (!job.cancel) toast('Export failed: ' + (e.message || e));
-      if (rec) { try { await rec.stop(); } catch (_) { /* ignore */ } }
+      if (rec) { try { rec.halt(); } catch (_) { /* ignore */ } }
     } finally {
       if (tap) tap.close();
       ev.pause(); ev.removeAttribute('src'); ev.load(); ev.remove();
       exportVid = null; exporting = null;
+      syncWakeLock();
       applyBypass();
       if (editVideo === preview) { // still in edit mode
         renderer.setSource(preview, { live: true });
         startLoop(preview);
         preview.play().catch(() => {});
       }
+      if (job.interrupted && editVideo === preview) exportInterrupted = true; // offered again when the app is back
+      updateExportBanner();
       $('btn-export').textContent = 'Export video';
       $('progress').hidden = true;
       for (const id of ['btn-back', 'btn-pick-other']) $(id).disabled = false;
@@ -1518,6 +1775,8 @@ $('btn-shutter').addEventListener('click', () => { dismissHint(); if (state.capt
 $('btn-export').addEventListener('click', saveEdited);
 $('btn-save').addEventListener('click', onSave);
 $('btn-save-hq').addEventListener('click', onSaveHq);
+$('btn-export-again').addEventListener('click', () => { exportInterrupted = false; updateExportBanner(); if (editKind === 'video' && !exporting) exportVideo(); });
+$('btn-export-dismiss').addEventListener('click', () => { exportInterrupted = false; updateExportBanner(); });
 $('btn-discard').addEventListener('click', discardReview);
 
 document.querySelectorAll('.sheet').forEach((sheet) => {
@@ -1556,7 +1815,11 @@ updateThumb();
 applyParams();
 
 // Debug / test hook (harmless in production).
-window.__popmask = { renderer, state, faces, people, tracker, captures, camVideo, setCapture, openReview, addCapture, setBlur, readSource };
+window.__popmask = {
+  renderer, state, faces, people, tracker, captures, camVideo, store, setCapture, openReview, addCapture, setBlur, readSource,
+  get micStream() { return micStream; }, get recorder() { return recorder; }, get exporting() { return exporting; }, get wakeLock() { return wakeLock; },
+};
+window.__popmask.restored = restoreCaptures().catch((e) => console.warn('Could not restore the saved captures', e));
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));

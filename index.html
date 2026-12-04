@@ -77,12 +77,20 @@
       <div class="controls">
         <button id="btn-library" class="side-btn" type="button" aria-label="Edit a photo or video from your library"><svg><use href="#i-photos"/></svg></button>
         <button id="btn-shutter" class="shutter" type="button" aria-label="Take photo"><span></span></button>
-        <button id="btn-thumb" class="side-btn thumb" type="button" aria-label="Recent captures" hidden><img id="thumb-img" alt=""></button>
+        <button id="btn-thumb" class="side-btn thumb" type="button" aria-label="Recent captures" hidden><img id="thumb-img" alt=""><i id="thumb-dot" class="badge-dot" hidden aria-hidden="true"></i></button>
         <span id="thumb-spacer" class="side-btn spacer" aria-hidden="true"></span>
       </div>
     </div>
 
     <div id="edit-ui" class="edit-only">
+      <div id="export-banner" class="export-banner" role="status" hidden>
+        <p class="eb-title">Export stopped when you left the app.</p>
+        <p class="eb-tip">Keep PopMask open until the export finishes.</p>
+        <div class="eb-actions">
+          <button id="btn-export-again" class="primary" type="button">Start export again</button>
+          <button id="btn-export-dismiss" class="ghost" type="button">Dismiss</button>
+        </div>
+      </div>
       <div id="progress" class="progress" hidden><i></i></div>
       <p id="edit-note" class="hint" hidden>Export plays the clip once in real time, so it takes as long as the clip.</p>
       <button id="btn-export" class="primary" type="button">Save photo</button>
@@ -180,7 +188,8 @@
   <!-- Recent captures tray -->
   <section id="sheet-tray" class="sheet" hidden aria-label="Recent captures">
     <div class="sheet-card">
-      <div class="sheet-head"><h2>This session</h2><button class="icon-btn" type="button" data-close aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
+      <div class="sheet-head"><h2>Recent captures</h2><button class="icon-btn" type="button" data-close aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
+      <p id="tray-note" class="fine tray-note" hidden>A red dot means it is not saved to Photos yet.</p>
       <div id="tray-grid" class="tray-grid"></div>
     </div>
   </section>
