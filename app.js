@@ -791,7 +791,7 @@ updateThumb();
 applyParams();
 
 // Debug / test hook (harmless in production).
-window.__popmask = { renderer, state, faces, tracker, captures, setCapture };
+window.__popmask = { renderer, state, faces, tracker, captures, setCapture, openReview, addCapture };
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));

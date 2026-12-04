@@ -156,9 +156,10 @@ input[type="range"] { width: 100%; height: 44px; accent-color: #fff; margin: 0; 
 
 .review { background: #000; z-index: 28; }
 .review .sheet-card { background: #0c0c0e; border-radius: 0; max-width: none; height: 100%; max-height: 100%; padding-top: calc(var(--sat) + 12px); justify-content: space-between; }
-.review-media { flex: 1; min-height: 0; display: grid; place-items: center; }
-.review-media img, .review-media video { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 12px; -webkit-touch-callout: default; -webkit-user-select: auto; user-select: auto; }
-.review-actions { display: flex; flex-direction: column; gap: 10px; }
+/* Media is absolutely positioned inside a flex-sized box so tall (portrait) videos can never push the Save button off-screen. */
+.review-media { flex: 1 1 0; min-height: 120px; position: relative; margin: 44px 0 12px; }
+.review-media img, .review-media video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; border-radius: 12px; -webkit-touch-callout: default; -webkit-user-select: auto; user-select: auto; }
+.review-actions { display: flex; flex-direction: column; gap: 10px; position: relative; z-index: 3; flex: none; }
 .fallback { background: var(--glass); border-radius: 14px; padding: 12px 14px; font-size: 14px; line-height: 1.4; display: flex; flex-direction: column; gap: 10px; }
 .fallback p { margin: 0; }
 
@@ -191,5 +192,10 @@ input[type="range"] { width: 100%; height: 44px; accent-color: #fff; margin: 0; 
   .sheet-card { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px 20px; }
   .sheet-card > .sheet-head, .sheet-card > .primary, .sheet-card > .tray-grid { grid-column: 1 / -1; }
   .slider small { display: none; }
-  .review .sheet-card { display: flex; }
+  .review .sheet-card { display: flex; gap: 8px; }
+  .review-media { margin: 0 0 0 56px; min-height: 40px; }
+  .review-actions { flex-direction: row; }
+  .review-actions > button { flex: 1; }
+  #review-help { display: none; }
+  .fallback { padding: 8px 12px; gap: 6px; }
 }
