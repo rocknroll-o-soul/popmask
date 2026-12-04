@@ -1,6 +1,6 @@
 # PopMask
 
-Keep one to three colors in your photos and videos and turn everything else gray. The **People** control can keep faces or whole bodies gray (so a red or orange pick does not turn skin red or orange) or keep them in full color (a person in color on a black-and-white scene).
+Keep one to three colors in your photos and videos and turn everything else gray. Pick a color straight from the picture, choose the look of the gray (sepia, blue and more), blur the background, or show a kept color as a different color. The **People** control can keep faces or whole bodies gray (so a red or orange pick does not turn skin red or orange) or keep them in full color (a person in color on a black-and-white scene).
 
 PopMask is a web app. You put it on the internet once (free), open it in Safari on your iPhone, and add it to your Home Screen. After that it opens like a normal app. Nothing you shoot is uploaded anywhere; everything runs on your phone.
 
@@ -44,15 +44,23 @@ Use the Home Screen icon every time. It gives a full-screen camera with no Safar
    - **Body · Color**: whole people keep natural color. With no colors picked, you get people in color on a black-and-white background.
 
    The first time you use a mode it downloads a small model, so it needs a connection once; after that it works offline. Body modes use a fast mask for the live preview and a sharper one when you take or edit a photo (the sharper model downloads the first time you take a photo in a Body mode).
-3. The sliders button opens **Adjust**: Color range, Edge softness, and either **Face area** (Face modes) or **Body edge** (Body modes, soft to tight outline).
-4. Tap the shutter. For video, switch to **Video**, tap the shutter to start and again to stop.
-5. On the review screen tap **Save to Photos**, then choose **Save Image** or **Save Video** in the iOS share sheet.
+3. The sliders button opens **Adjust**, in sections (scroll inside it; **Done** always stays at the bottom):
+   - **Color range & edges**: Color range and Edge softness.
+   - **Tone**: the look of the gray parts. Neutral (the default), Sepia, Blue, Contrast, Faded (soft, lifted blacks) or Warm (selenium: brown-purple shadows). Colors you keep are not toned.
+   - **Background blur**: switch on to blur everything behind people (works with any People mode, live, in photos and in videos); Strength goes from Light to Strong. A dot on the Adjust button shows that blur is on. It needs the body model once (like Body modes). If nobody is in the picture, nothing is blurred. If it cannot load, the switch turns itself off and everything else keeps working.
+   - **Recolor**: lists your kept colors; tap one to show it as another color (see below).
+   - **People**: **Face area** (Face modes) or **Body edge** (Body modes, soft to tight outline). Hidden when People is Off.
+4. **Pick a color from the picture:** tap **Pick** (first chip), then tap the photo. The color under your finger becomes a **Picked** chip and is selected (the ring follows your finger; it picks when you lift). Up to 3 Picked chips are kept (the oldest goes when you pick a 4th), and they are remembered. Tap **Pick** again or press Esc to cancel. It reads the real picture, not the gray result, and works in the camera and when editing.
+5. **Press and hold the picture** (about a quarter of a second) to see the original; an **Original** pill shows. Let go to bring the effect back. It does not trigger from buttons or chips, and not while you are recording (the recording would film the original). Photos and videos are always saved with the effect.
+6. **Show a color as another color:** press and hold a color chip (about half a second) or tap it in Adjust > Recolor. Choose **Keep as is**, one of 8 colors, or **Custom…**. A recolored chip shows a split swatch (its color on the left, the new color on the right). Picked and custom chips also have **Remove this color**. Recolor keeps each pixel's own brightness and saturation, and does not change people kept in natural color by a People Color mode.
+7. Tap the shutter. For video, switch to **Video**, tap the shutter to start and again to stop.
+8. On the review screen tap **Save to Photos**, then choose **Save Image** or **Save Video** in the iOS share sheet.
    For photos there is also **Save max quality** (the outlined button under it). **Save to Photos** gives a standard JPEG (small file). **Save max quality** gives the same picture as a full-size, lossless PNG (a much bigger file, roughly 20 to 30 MB for a 12 megapixel photo). It shows "Preparing max quality…" for a second or two while the PNG is made, and the caption under it shows the size. PopMask keeps max quality for your 3 most recent photos in the session; older ones say "Max quality no longer available". Videos only have the normal Save button.
-6. The picture button at the bottom left lets you pick an existing photo or video from your library and apply the effect to it.
+9. The picture button at the bottom left lets you pick an existing photo or video from your library and apply the effect to it.
 
 ## Updating the app
 
-If you change any file, also change `CACHE = 'popmask-v4'` in `sw.js` to a new name (for example `popmask-v5`). Otherwise phones keep showing the old cached version.
+If you change any file, also change `CACHE = 'popmask-v5'` in `sw.js` to a new name (for example `popmask-v6`). Otherwise phones keep showing the old cached version.
 
 ## Known iOS limitations
 
@@ -61,6 +69,8 @@ If you change any file, also change `CACHE = 'popmask-v4'` in `sw.js` to a new n
 - **"Max quality" is not RAW.** True RAW or DNG files cannot be made by a web app: Safari only hands web pages the processed camera stream, never sensor RAW. Save max quality means the largest picture the camera stream allows (up to 4032 x 3024 where iOS offers it), saved losslessly as PNG with your color effect applied. It is not the unedited original.
 - **Big photos, smooth preview.** In Photo mode the camera asks iOS for its largest stream, but the live preview is drawn at no more than 1920 px on the long side so it stays smooth. The full-size picture is rendered once when you tap the shutter. If that fails (for example, low memory), PopMask quietly saves the preview-size photo and Save max quality is unavailable for that shot.
 - **Video format and quality.** Recordings are capped at 1280 x 720 for smooth frame rates. Safari may produce MP4 (H.264) or WebM depending on the iOS version; MP4 saves to Photos, WebM may not. Library photos are limited to 4096 pixels on the long side.
+- **Background blur costs speed.** It adds two small blur passes and the body detector to every frame (plus the face detector in a Face mode), so older iPhones may preview a bit slower. Saved photos use a larger blur buffer than the live view but the same look.
+- **Press and hold** on iPhone: the picture ignores the long-press menu, but check it feels right on your phone.
 - **Front camera** previews and saves mirrored, like the iOS Camera app.
 - **Camera stops in the background.** If you switch apps and come back, the camera restarts automatically; recording in progress is not kept if the app is backgrounded.
 - **No zoom, flash, or lens switching.** Only front and back cameras are offered.
@@ -76,7 +86,7 @@ If you change any file, also change `CACHE = 'popmask-v4'` in `sw.js` to a new n
 | --- | --- |
 | `index.html`, `styles.css` | App screen and styling |
 | `app.js` | State, camera and edit modes, capture, saving |
-| `renderer.js` | WebGL color-pop shader (including the person mask modes) |
+| `renderer.js` | WebGL color-pop shader (person masks, tone, recolor, background blur, before/after) |
 | `faces.js` | Face detection (MediaPipe), face mask, shared MediaPipe loader |
 | `people.js` | Body segmentation (MediaPipe): live and still person masks |
 | `recorder.js` | Video recording |

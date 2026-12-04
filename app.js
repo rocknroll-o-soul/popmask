@@ -1,5 +1,5 @@
 // app.js — state, UI wiring, camera/edit modes, capture and save.
-import { Renderer, releaseRender, renderLost } from './renderer.js';
+import { Renderer, releaseRender, renderLost, TONES, toneRgb } from './renderer.js';
 import { FaceDetection, FaceTracker, buildMask } from './faces.js';
 import { PeopleSegmentation } from './people.js';
 import { CanvasRecorder, recordingSupported, tapElementAudio } from './recorder.js';
@@ -20,6 +20,7 @@ const PRESETS = [
   { id: 'pink',   label: 'Pink',   hue: 0.92, hex: '#ff4fa3' },
 ];
 const MAX_COLORS = 3;
+const MAX_SAMPLED = 3;   // eyedropper chips that can exist at once
 
 function hexToHsv(hex) {
   const n = parseInt(hex.slice(1), 16);
@@ -32,34 +33,72 @@ function hexToHsv(hex) {
   }
   return { h, s: mx ? d / mx : 0, v: mx };
 }
+const HEX_RE = /^#[0-9a-f]{6}$/i;
+const toHex = (r, g, b) => '#' + [r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
 
 // ---------- State & persistence ----------
 const STORE = 'popmask.v1';
 const PEOPLE_IDS = ['off', 'face-bw', 'face-color', 'body-bw', 'body-color'];
+const TONE_IDS = TONES.map((t) => t.id);
 const state = {
-  selected: ['red'],      // ordered by selection time; oldest first
+  selected: ['red'],      // ordered by selection time; oldest first. Ids: a preset id, 'custom' or a sampled id ('s1', 's2', ...)
   custom: null,           // '#rrggbb' or null
+  sampled: [],            // eyedropper chips, oldest first: [{id: 's1', hex: '#rrggbb'}], at most MAX_SAMPLED
+  sampleSeq: 0,           // last number used for a sampled id (ids are never reused, so recolor choices cannot attach to the wrong chip)
+  recolor: {},            // chip id -> '#rrggbb' it is shown as (absent = keep as is)
+  tone: 'neutral',        // one of TONES: the look of the gray parts
+  blur: false, blurStrength: 0.5, // background blur on/off and 0 (light) .. 1 (strong)
   tol: 0.06, soft: 0.03, faceArea: 1.35, bodyEdge: 0.5,
   people: 'off',          // 'off' | 'face-bw' | 'face-color' | 'body-bw' | 'body-color'
   facing: 'environment',
   capture: 'photo',       // 'photo' | 'video'
 };
+const isSampledId = (id) => state.sampled.some((c) => c.id === id);
+function chipInfo(id) {
+  if (id === 'custom') return state.custom ? { id, label: 'Custom', hex: state.custom, hue: hexToHsv(state.custom).h } : null;
+  const p = PRESETS.find((x) => x.id === id);
+  if (p) return { id, label: p.label, hex: p.hex, hue: p.hue };
+  const c = state.sampled.find((x) => x.id === id);
+  return c ? { id, label: 'Picked', hex: c.hex, hue: hexToHsv(c.hex).h } : null;
+}
+const labelOf = (id) => (chipInfo(id) || {}).label;
+
 function load() {
   try {
     const o = JSON.parse(localStorage.getItem(STORE) || '{}');
-    if (Array.isArray(o.selected)) state.selected = o.selected.slice(0, MAX_COLORS);
-    if (typeof o.custom === 'string' && /^#[0-9a-f]{6}$/i.test(o.custom)) state.custom = o.custom;
-    for (const k of ['tol', 'soft', 'faceArea', 'bodyEdge']) if (typeof o[k] === 'number') state[k] = o[k];
+    if (!o || typeof o !== 'object') return;
+    if (typeof o.custom === 'string' && HEX_RE.test(o.custom)) state.custom = o.custom;
+    // Everything below validates what it reads: a corrupt value falls back to the default for that one setting.
+    if (Array.isArray(o.sampled)) {
+      const seen = new Set();
+      state.sampled = o.sampled.filter((c) => c && typeof c.id === 'string' && /^s\d{1,6}$/.test(c.id) && typeof c.hex === 'string' && HEX_RE.test(c.hex) && !seen.has(c.id) && seen.add(c.id))
+        .map((c) => ({ id: c.id, hex: c.hex.toLowerCase() })).slice(-MAX_SAMPLED);
+    }
+    state.sampleSeq = Math.max(0, ...state.sampled.map((c) => parseInt(c.id.slice(1), 10)), Number.isInteger(o.sampleSeq) && o.sampleSeq > 0 && o.sampleSeq < 1e6 ? o.sampleSeq : 0);
+    if (Array.isArray(o.selected)) {
+      const ok = o.selected.filter((id, i, arr) => typeof id === 'string' && arr.indexOf(id) === i && (id === 'custom' ? !!state.custom : !!chipInfo(id)));
+      state.selected = ok.slice(0, MAX_COLORS);
+    }
+    for (const k of ['tol', 'soft', 'faceArea', 'bodyEdge']) if (typeof o[k] === 'number' && isFinite(o[k])) state[k] = o[k];
     // v1 stored a boolean faceMask; v2 stores one of the People modes. Anything unrecognised means Off.
     if ('people' in o) state.people = PEOPLE_IDS.includes(o.people) ? o.people : 'off';
     else if (o.faceMask === true) state.people = 'face-bw';
-  } catch (_) { /* storage unavailable: use defaults */ }
+    if (TONE_IDS.includes(o.tone)) state.tone = o.tone;
+    if (o.blur === true) state.blur = true;
+    if (typeof o.blurStrength === 'number' && isFinite(o.blurStrength)) state.blurStrength = Math.min(1, Math.max(0, o.blurStrength));
+    if (o.recolor && typeof o.recolor === 'object' && !Array.isArray(o.recolor)) {
+      for (const [id, hex] of Object.entries(o.recolor)) {
+        if (typeof hex === 'string' && HEX_RE.test(hex) && chipInfo(id)) state.recolor[id] = hex.toLowerCase();
+      }
+    }
+  } catch (_) { /* storage unavailable or corrupt: use defaults */ }
 }
 function save() {
   try {
     localStorage.setItem(STORE, JSON.stringify({
       selected: state.selected, custom: state.custom, tol: state.tol, soft: state.soft, faceArea: state.faceArea, bodyEdge: state.bodyEdge,
-      people: state.people,
+      people: state.people, sampled: state.sampled, sampleSeq: state.sampleSeq, recolor: state.recolor,
+      tone: state.tone, blur: state.blur, blurStrength: state.blurStrength,
     }));
   } catch (_) { /* ignore */ }
 }
@@ -114,7 +153,10 @@ function toast(msg, ms = 2600) {
 }
 
 // ---------- Mode / UI ----------
-function setMode(m) { appEl.dataset.mode = m; }
+function setMode(m) {
+  if (sampling && m !== appEl.dataset.mode) setSampling(false);
+  appEl.dataset.mode = m;
+}
 function mode() { return appEl.dataset.mode; }
 
 function showStartError(msg) {
@@ -125,16 +167,21 @@ function showStartError(msg) {
 
 function applyParams() {
   if (!renderer) return;
-  const hues = state.selected.map((id) => {
-    if (id === 'custom') return state.custom ? hexToHsv(state.custom).h : null;
-    const p = PRESETS.find((x) => x.id === id);
-    return p ? p.hue : null;
-  }).filter((h) => h !== null);
+  // One entry per picked color: its hue, and the hue it is shown as when it has a "Show as" color.
+  const targets = state.selected.map((id) => {
+    const info = chipInfo(id);
+    if (!info) return null;
+    const as = state.recolor[id];
+    return { hue: info.hue, outHue: as ? hexToHsv(as).h : info.hue, recolor: !!as };
+  }).filter(Boolean);
   renderer.setParams({
-    hues, tol: state.tol, soft: state.soft,
+    hues: targets.map((t) => t.hue), outHues: targets.map((t) => t.outHue), recolor: targets.map((t) => t.recolor),
+    tol: state.tol, soft: state.soft,
     maskMode: peopleReady() ? peopleInfo().maskMode : 0,
     edge: peopleKind() === 'body' ? state.bodyEdge : 0, // face ellipses already have soft edges: use them as is
     mirror: state.facing === 'user' && mode() === 'camera',
+    tone: Math.max(0, TONE_IDS.indexOf(state.tone)),
+    blur: state.blur ? 1 : 0, blurStrength: state.blurStrength,
   });
   requestRender();
 }
@@ -148,6 +195,11 @@ function requestRender() {
 }
 
 // ---------- Chips ----------
+const nameOfHex = (hex) => { const p = PRESETS.find((x) => x.hex === hex); return p ? p.label : 'Custom color'; };
+let sampling = false;      // eyedropper mode: the next tap on the picture picks a color
+let suppressClick = false; // a long press just opened the Color sheet: swallow the click that follows it
+let pressGuard = false;    // ... and keep that sheet from reacting to the finger lifting over it
+
 function renderChips() {
   const box = $('chips');
   box.textContent = '';
@@ -155,13 +207,31 @@ function renderChips() {
     const b = document.createElement('button');
     b.type = 'button'; b.className = 'chip'; b.dataset.id = id;
     b.setAttribute('aria-pressed', String(state.selected.includes(id)));
-    b.setAttribute('aria-label', label);
+    const as = state.recolor[id];
+    b.setAttribute('aria-label', as ? `${label}, shown as ${nameOfHex(as)}` : label);
     b.innerHTML = '<span class="dot"><svg><use href="#i-check"/></svg></span><span class="label"></span>';
-    b.querySelector('.dot').style.background = hex;
+    // A recolored chip shows a split swatch: its own color on the left, the color it is shown as on the right.
+    b.querySelector('.dot').style.background = as ? `linear-gradient(90deg, ${hex} 50%, ${as} 50%)` : hex;
+    if (as) b.classList.add('recolored');
     b.querySelector('.label').textContent = label;
-    b.addEventListener('click', () => toggleColor(id));
+    b.addEventListener('click', () => {
+      if (suppressClick) { suppressClick = false; return; }
+      toggleColor(id);
+    });
+    attachLongPress(b, id);
     return b;
   };
+
+  // Eyedropper chip: always first.
+  const pick = document.createElement('button');
+  pick.type = 'button'; pick.className = 'chip pick'; pick.dataset.id = 'pick'; pick.id = 'chip-pick';
+  pick.setAttribute('aria-pressed', String(sampling));
+  pick.setAttribute('aria-label', 'Pick a color from the photo');
+  pick.innerHTML = '<span class="dot"><svg><use href="#i-eyedropper"/></svg></span><span class="label">Pick</span>';
+  pick.addEventListener('click', () => setSampling(!sampling));
+  box.appendChild(pick);
+
+  state.sampled.forEach((c) => box.appendChild(mk(c.id, 'Picked', c.hex)));
   PRESETS.forEach((p) => box.appendChild(mk(p.id, p.label, p.hex)));
   if (state.custom) box.appendChild(mk('custom', 'Custom', state.custom));
 
@@ -178,13 +248,42 @@ function renderChips() {
   box.appendChild(add);
 }
 
+/** Press and hold (450 ms) a color chip to open its Color sheet; moving more than 10 px (scrolling the row) cancels. */
+const LONG_PRESS_MS = 450, LONG_PRESS_SLOP = 10;
+function attachLongPress(el, id) {
+  let timer = 0, pid = null, sx = 0, sy = 0;
+  const cancel = () => { clearTimeout(timer); timer = 0; pid = null; };
+  el.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    cancel();
+    pid = e.pointerId; sx = e.clientX; sy = e.clientY;
+    timer = setTimeout(() => {
+      timer = 0;
+      suppressClick = true; pressGuard = true;
+      const release = () => setTimeout(() => { suppressClick = false; pressGuard = false; }, 450);
+      document.addEventListener('pointerup', release, { once: true });
+      document.addEventListener('pointercancel', release, { once: true });
+      openColorSheet(id);
+    }, LONG_PRESS_MS);
+  });
+  el.addEventListener('pointermove', (e) => { if (timer && e.pointerId === pid && Math.hypot(e.clientX - sx, e.clientY - sy) > LONG_PRESS_SLOP) cancel(); });
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) el.addEventListener(ev, cancel);
+  el.addEventListener('contextmenu', (e) => e.preventDefault()); // no iOS callout on a long press
+}
+
 function dismissHint() {
   $('hint').hidden = true;
   try { localStorage.setItem('popmask.hint', '1'); } catch (_) { /* ignore */ }
 }
 
-function labelOf(id) {
-  return id === 'custom' ? 'Custom' : (PRESETS.find((p) => p.id === id) || {}).label;
+/** Add a color to the selection (newest last); the 4th replaces the oldest. Returns the toast text for a replacement, or ''. */
+function select(id) {
+  state.selected.push(id);
+  if (state.selected.length > MAX_COLORS) {
+    const dropped = state.selected.shift(); // oldest out
+    return `Up to ${MAX_COLORS} colors. Replaced ${labelOf(dropped)}.`;
+  }
+  return '';
 }
 
 function toggleColor(id) {
@@ -193,13 +292,10 @@ function toggleColor(id) {
   if (i >= 0) {
     state.selected.splice(i, 1);
   } else {
-    state.selected.push(id);
-    if (state.selected.length > MAX_COLORS) {
-      const dropped = state.selected.shift(); // oldest out
-      toast(`Up to ${MAX_COLORS} colors. Replaced ${labelOf(dropped)}.`);
-    }
+    const msg = select(id);
+    if (msg) toast(msg);
   }
-  save(); renderChipsKeepScroll(); applyParams();
+  save(); renderChipsKeepScroll(); applyParams(); updateAdjustUI();
 }
 
 function renderChipsKeepScroll() {
@@ -209,13 +305,9 @@ function renderChipsKeepScroll() {
 
 function setCustom(hex, final) {
   state.custom = hex;
-  if (!state.selected.includes('custom')) {
-    state.selected.push('custom');
-    if (state.selected.length > MAX_COLORS) {
-      const dropped = state.selected.shift();
-      toast(`Up to ${MAX_COLORS} colors. Replaced ${labelOf(dropped)}.`);
-    }
-  }
+  let msg = '';
+  if (!state.selected.includes('custom')) msg = select('custom');
+  if (msg) toast(msg);
   dismissHint();
   // Update visuals in place while the native picker is open (don't rebuild the input).
   if (final) {
@@ -225,10 +317,156 @@ function setCustom(hex, final) {
     renderChipsKeepScroll();
   } else {
     const chip = $('chips').querySelector('.chip[data-id="custom"]');
-    if (chip) chip.querySelector('.dot').style.background = hex;
+    if (chip) chip.querySelector('.dot').style.background = state.recolor.custom ? `linear-gradient(90deg, ${hex} 50%, ${state.recolor.custom} 50%)` : hex;
   }
-  applyParams();
+  applyParams(); updateAdjustUI();
 }
+
+/** Delete a sampled or custom chip: from the row, the selection and the recolor choices. */
+function removeColor(id) {
+  state.selected = state.selected.filter((x) => x !== id);
+  delete state.recolor[id];
+  if (id === 'custom') state.custom = null;
+  else state.sampled = state.sampled.filter((c) => c.id !== id);
+  save(); renderChipsKeepScroll(); applyParams(); updateAdjustUI();
+}
+
+// ---------- Eyedropper ----------
+// Tap the Pick chip, then tap the photo: the color of the SOURCE under the finger (before gray, tone, blur or
+// recolor) becomes a "Picked" chip. The ring follows the finger; the pick happens when it lifts.
+const sampleRing = $('sample-ring');
+let samplePid = null;
+let sampleCtx = null;
+
+function setSampling(on) {
+  on = !!on && mode() !== 'start';
+  if (sampling === on) return;
+  sampling = on;
+  appEl.classList.toggle('sampling', on);
+  $('sample-banner').hidden = !on;
+  if (on) $('hint').hidden = true; else showHintOnce();
+  sampleRing.hidden = true; samplePid = null;
+  cancelHold();
+  renderChipsKeepScroll();
+}
+
+/** Map a screen point to the source picture (object-fit: cover, mirrored front camera) and average a small square around it. */
+function readSource(clientX, clientY) {
+  const src = renderer && renderer.source;
+  if (!src) return null;
+  const isVid = src instanceof HTMLVideoElement;
+  const sw = isVid ? src.videoWidth : src.width, sh = isVid ? src.videoHeight : src.height;
+  const rect = canvas.getBoundingClientRect(), cw = canvas.width, ch = canvas.height;
+  if (!sw || !sh || !cw || !ch || !rect.width || !rect.height) return null;
+  const scale = Math.max(rect.width / cw, rect.height / ch);              // object-fit: cover
+  const ox = (rect.width - cw * scale) / 2, oy = (rect.height - ch * scale) / 2;
+  let u = (clientX - rect.left - ox) / (cw * scale), v = (clientY - rect.top - oy) / (ch * scale);
+  u = Math.min(1, Math.max(0, u)); v = Math.min(1, Math.max(0, v));
+  if (renderer.params.mirror) u = 1 - u;                                   // the front camera preview is mirrored
+  const n = Math.max(5, Math.round(Math.max(sw, sh) / 300));               // ~5x5 source pixels (a little more on 12 MP frames, which are noisier)
+  const x0 = Math.min(sw - n, Math.max(0, Math.round(u * sw - n / 2))), y0 = Math.min(sh - n, Math.max(0, Math.round(v * sh - n / 2)));
+  if (!sampleCtx) { const c = document.createElement('canvas'); c.width = c.height = 64; sampleCtx = c.getContext('2d', { willReadFrequently: true }); }
+  try {
+    sampleCtx.drawImage(src, x0, y0, n, n, 0, 0, n, n);
+    const d = sampleCtx.getImageData(0, 0, n, n).data;
+    let r = 0, g = 0, b = 0;
+    for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; }
+    const k = d.length / 4;
+    return toHex(r / k, g / k, b / k);
+  } catch (e) { console.warn('Could not read the picture', e); return null; }
+}
+
+function moveRing(e) {
+  const hex = readSource(e.clientX, e.clientY);
+  sampleRing.style.transform = `translate(${e.clientX}px, ${e.clientY}px)`;
+  sampleRing.firstElementChild.style.background = hex || 'transparent';
+  sampleRing.hidden = false;
+}
+
+function addSampled(hex) {
+  dismissHint();
+  hex = hex.toLowerCase();
+  if (state.sampled.length >= MAX_SAMPLED) { // the oldest picked chip makes room
+    const old = state.sampled.shift();
+    state.selected = state.selected.filter((x) => x !== old.id);
+    delete state.recolor[old.id];
+  }
+  const id = 's' + (++state.sampleSeq);
+  state.sampled.push({ id, hex });
+  const parts = [];
+  const rep = select(id);
+  if (rep) parts.push(rep);
+  if (hexToHsv(hex).s < 0.15) parts.push('That color is close to gray, so it will not pop much.');
+  if (parts.length) toast(parts.join(' '));
+  save();
+  setSampling(false);
+  renderChipsKeepScroll();
+  const chipEl = $('chips').querySelector(`.chip[data-id="${id}"]`);
+  if (chipEl && chipEl.scrollIntoView) chipEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  applyParams(); updateAdjustUI();
+}
+
+// ---------- Press and hold: show the original ----------
+// Touch and hold the picture (not the controls) for 250 ms to see the untouched source; let go and the effect is back.
+// It is a renderer flag (uBypass), so nothing extra is rendered. Anything that is SAVED ignores it (see applyBypass).
+const HOLD_MS = 250, HOLD_SLOP = 10;
+let hold = null;            // the press being timed: {id, x, y, timer}
+let holdActive = false;     // the original is being shown
+let captureBusy = false;    // a photo is being taken: render with the effect whatever the finger does
+let holdToastAt = -Infinity;
+
+/** The one place that decides whether the renderer shows the original. */
+function applyBypass() {
+  if (!renderer) return;
+  const want = holdActive && !captureBusy && !recorder && !exporting;
+  if (renderer.params.bypass !== want) { renderer.setParams({ bypass: want }); requestRender(); }
+  $('orig-pill').hidden = !want;
+}
+function cancelHold() {
+  if (hold) { clearTimeout(hold.timer); hold = null; }
+  if (holdActive) { holdActive = false; applyBypass(); }
+}
+function fireHold() {
+  if (!hold) return;
+  if (sampling) return;
+  if (recorder || exporting) { // the recorder films this canvas: the original would end up in the video
+    if (performance.now() - holdToastAt > 4000) { holdToastAt = performance.now(); toast('Compare is paused while recording.'); }
+    return;
+  }
+  holdActive = true;
+  applyBypass();
+}
+
+const stage = $('stage');
+stage.addEventListener('contextmenu', (e) => e.preventDefault());
+stage.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  if (mode() === 'start') return;
+  if (sampling) { samplePid = e.pointerId; moveRing(e); return; }
+  if (hold) return; // a second finger: the first press decides
+  hold = { id: e.pointerId, x: e.clientX, y: e.clientY, timer: setTimeout(fireHold, HOLD_MS) };
+});
+stage.addEventListener('pointermove', (e) => {
+  if (sampling) { if (e.pointerId === samplePid) moveRing(e); return; }
+  if (hold && e.pointerId === hold.id && !holdActive && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > HOLD_SLOP) { clearTimeout(hold.timer); hold.timer = 0; }
+});
+stage.addEventListener('pointerup', (e) => {
+  if (sampling) {
+    if (e.pointerId !== samplePid) return;
+    samplePid = null; sampleRing.hidden = true;
+    const hex = readSource(e.clientX, e.clientY);
+    if (hex) addSampled(hex);
+    return;
+  }
+  if (hold && e.pointerId === hold.id) cancelHold();
+});
+for (const ev of ['pointercancel', 'pointerleave']) {
+  stage.addEventListener(ev, (e) => {
+    if (sampling) { if (e.pointerId === samplePid) { samplePid = null; sampleRing.hidden = true; } return; }
+    if (hold && e.pointerId === hold.id) cancelHold();
+  });
+}
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sampling) setSampling(false); });
 
 // ---------- People (face / body masks) ----------
 // One mode at a time. B&W forces that region gray; Color forces it to keep its natural color.
@@ -270,6 +508,7 @@ function updatePeopleUI(kind = '') {
   });
   $('row-face').hidden = peopleKind() !== 'face';
   $('row-body').hidden = peopleKind() !== 'body';
+  $('sec-people').hidden = !peopleKind();
 }
 
 async function ensureDetector(kind) {
@@ -311,6 +550,7 @@ async function setPeople(next) {
   }
   if (token !== peopleToken) return; // another mode was picked while loading
   setPeopleNote('');
+  if (blurLoading) setPeopleNote('Loading background blur…', 'loading'); // the blur's model is still on its way
   updatePeopleUI();
   if (editKind === 'image') await computeStill(token);
   if (token !== peopleToken) return;
@@ -331,29 +571,37 @@ function processingNote() {
   return () => { clearTimeout(t); if (shown) setPeopleNote(''); };
 }
 
-/** Run the still detection the current mode needs for the edited photo (cached per photo). */
+/** Run the still detection the current mode (and the background blur) needs for the edited photo (cached per photo). */
+let stillBodyJob = null;
 async function computeStill(token) {
+  if (!stillCanvas) return;
   const kind = peopleKind();
-  if (!stillCanvas || !kind) return;
-  if (kind === 'face') {
-    if (stillFaces) return;
+  if (kind === 'face' && !stillFaces) {
     try {
       stillFaces = await faces.detectImage(stillCanvas, stillCanvas.width, stillCanvas.height);
     } catch (e) { console.warn(e); stillFaces = []; }
     if (token === undefined || token === peopleToken) {
       if (!stillFaces.length) toast('No faces found in this photo.');
     }
-  } else {
-    if (stillBody) return;
-    const done = processingNote();
-    try {
-      const r = await people.segmentStill(stillCanvas, stillCanvas.width, stillCanvas.height);
-      stillBody = r;
-      if (r.max < 0.2 && (token === undefined || token === peopleToken)) toast('No people found in this photo.');
-    } catch (e) {
-      console.warn('Body segmentation failed on the photo', e);
-      toast('Could not find people in this photo.');
-    } finally { done(); }
+  }
+  if ((kind === 'body' || state.blur) && !stillBody) {
+    if (!stillBodyJob) {
+      const canvasNow = stillCanvas;
+      stillBodyJob = (async () => {
+        const done = processingNote();
+        try {
+          const r = await people.segmentStill(canvasNow, canvasNow.width, canvasNow.height);
+          if (canvasNow === stillCanvas) stillBody = r;
+          return r;
+        } catch (e) {
+          console.warn('Body segmentation failed on the photo', e);
+          toast('Could not find people in this photo.');
+          return null;
+        } finally { done(); stillBodyJob = null; }
+      })();
+    }
+    const r = await stillBodyJob;
+    if (r && r.max < 0.2 && (token === undefined || token === peopleToken)) toast('No people found in this photo.');
   }
 }
 
@@ -373,25 +621,89 @@ function rebuildMask() {
   } else {
     renderer.setMask(null);
   }
+  updateBlurMask();
+}
+
+/** The background blur keeps people sharp: it uses the body mask, whatever the People mode is. No person found = no blur. */
+function updateBlurMask() {
+  let c = null;
+  if (state.blur && people.status === 'ready') {
+    if (editKind === 'image') c = stillBody && stillBody.max >= 0.2 ? stillBody.canvas : null;
+    else c = people.max >= 0.2 ? people.canvas : null;
+  }
+  renderer.setBlurMask(c);
+}
+
+// ---------- Background blur ----------
+const needBody = () => peopleKind() === 'body' || state.blur; // does anything need the body segmenter?
+let blurLoading = false;
+let blurToken = 0;
+
+function blurFailed(msg = 'Background blur could not load. Everything else still works.') {
+  state.blur = false; save();
+  blurLoading = false;
+  setPeopleNote('');
+  rebuildMask(); applyParams(); updateAdjustUI();
+  toast(msg);
+}
+
+/** Switch the background blur on or off. On: make sure the GPU can do it and the body segmenter is loaded. */
+async function setBlur(on) {
+  const token = ++blurToken;
+  state.blur = !!on; save();
+  updateAdjustUI();
+  if (!on) {
+    blurLoading = false;
+    if (peopleKind() !== 'body') people.reset(); // nothing else needs the body mask: stop and clear it
+    setPeopleNote('');
+    rebuildMask(); applyParams();
+    return;
+  }
+  if (!renderer || !renderer.blurSupported()) { blurFailed(); return; }
+  if (people.status !== 'ready') {
+    blurLoading = true;
+    setPeopleNote('Loading background blur…', 'loading');
+    try { await people.load(); }
+    catch (e) {
+      console.warn('Background blur could not load its body detection', e);
+      if (token === blurToken) blurFailed();
+      return;
+    }
+    if (token !== blurToken) return; // switched off (or on again) while loading
+    blurLoading = false;
+    setPeopleNote('');
+    updatePeopleUI();
+  }
+  if (editKind === 'image') await computeStill();
+  if (token !== blurToken) return;
+  rebuildMask(); applyParams();
+}
+
+/** A saved "on" needs its model once the camera / editor opens. */
+function resumeBlur() {
+  if (state.blur && people.status === 'idle') setBlur(true);
+  else if (state.blur) { rebuildMask(); applyParams(); }
 }
 
 let lastDet = 0;
 function maybeDetect(now) {
+  if (editKind === 'image') return;
   const kind = peopleKind();
-  if (!kind || !peopleReady() || editKind === 'image') return;
+  const wantFace = kind === 'face' && faces.status === 'ready';
+  const wantBody = needBody() && people.status === 'ready'; // Body modes, or any mode while the background blur is on
+  if (!wantFace && !wantBody) return;
   if (now - lastDet < 66) return; // ~15 Hz, not every frame
   lastDet = now;
-  try {
-    if (kind === 'face') {
-      tracker.update(faces.detectVideo(activeVideo, now), now);
-      rebuildMask();
-    } else if (people.updateVideo(activeVideo, now)) {
-      rebuildMask(); // new (or cleared) live mask
-    }
-  } catch (e) {
-    console.warn('detect failed', e);
-    if (kind === 'body' && people.tick(now)) rebuildMask();
+  let changed = false;
+  if (wantFace) {
+    try { tracker.update(faces.detectVideo(activeVideo, now), now); changed = true; }
+    catch (e) { console.warn('detect failed', e); }
   }
+  if (wantBody) {
+    try { if (people.updateVideo(activeVideo, now)) changed = true; } // new (or cleared) live mask
+    catch (e) { console.warn('detect failed', e); if (people.tick(now)) changed = true; }
+  }
+  if (changed) rebuildMask();
 }
 
 // ---------- Render loop ----------
@@ -503,6 +815,7 @@ async function startCamera() {
   applyParams();
   startLoop(camVideo);
   resumePeople();
+  resumeBlur();
   showHintOnce();
   return true;
 }
@@ -704,9 +1017,13 @@ function updateThumb() {
 
 function toBlob(type, q, cv = canvas) { return canvasToBlob(cv, type, q); }
 
+/** Does a captured photo need the sharp still mask? Body modes do, and so does the background blur. */
+const needSharpMask = () => (peopleKind() === 'body' && peopleReady()) || (state.blur && people.status === 'ready');
+
 /**
- * Body modes: re-run the sharp still segmentation on the frame being captured and render that frame
- * with it. Returns a function that puts the live camera back, or null to capture with the live mask.
+ * Re-run the sharp still segmentation on the frame being captured and render that frame with it (as the People
+ * mask in Body modes, and as the person mask of the background blur). Returns a function that puts the live camera
+ * back, or null to capture with the live mask.
  */
 async function useSharpMaskForCapture() {
   const vw = camVideo.videoWidth, vh = camVideo.videoHeight;
@@ -723,28 +1040,34 @@ async function useSharpMaskForCapture() {
     return null;
   } finally { done(); }
   renderer.setSource(frame, { live: false });
-  renderer.setMask(res.canvas);
+  if (peopleKind() === 'body') renderer.setMask(res.canvas);
+  if (state.blur) renderer.setBlurMask(res.max >= 0.2 ? res.canvas : null);
   renderer.render();
   return () => { renderer.setSource(camVideo, { live: true }); rebuildMask(); };
 }
 
 async function takePhoto() {
-  if (!renderer || !renderer.render()) { toast('Camera is not ready yet.'); return; }
-  let restore = null, full = null;
+  if (!renderer) return;
+  captureBusy = true; applyBypass();            // a photo is always taken WITH the effect, even while a finger holds the original
   try {
-    if (peopleKind() === 'body' && peopleReady()) restore = await useSharpMaskForCapture();
-    // Full source resolution, same shader / colors / mask. The JPEG is encoded from it too (better than the capped preview).
-    full = renderFullOrNull();
-    const pending = toBlob('image/jpeg', 0.92, full || canvas); // snapshots the pixels right now
-    if (restore) { restore(); restore = null; }
-    const cap = addCapture(await pending, 'photo', 'jpg', makeHq(full));
-    full = null; // now owned by cap.hq
-    openReview(cap);
-  } catch (e) {
-    if (restore) restore();
-    if (full) releaseRender(full);
-    toast('Could not save the photo: ' + e.message);
-  }
+    if (!renderer.render()) { toast('Camera is not ready yet.'); return; }
+    let restore = null, full = null;
+    try {
+      if (needSharpMask()) restore = await useSharpMaskForCapture();
+      // Full source resolution, same shader / colors / mask. The JPEG is encoded from it too (better than the capped preview).
+      full = renderFullOrNull();
+      if (!full) renderer.render(); // the preview-size fallback must show the effect too
+      const pending = toBlob('image/jpeg', 0.92, full || canvas); // snapshots the pixels right now
+      if (restore) { restore(); restore = null; }
+      const cap = addCapture(await pending, 'photo', 'jpg', makeHq(full));
+      full = null; // now owned by cap.hq
+      openReview(cap);
+    } catch (e) {
+      if (restore) restore();
+      if (full) releaseRender(full);
+      toast('Could not save the photo: ' + e.message);
+    }
+  } finally { captureBusy = false; applyBypass(); }
 }
 
 async function toggleRecording() {
@@ -757,6 +1080,7 @@ async function toggleRecording() {
   } catch (e) {
     recorder = null; toast('Could not start recording: ' + e.message); return;
   }
+  applyBypass(); // the recorder films the canvas: the original must never be shown while recording
   $('btn-shutter').classList.add('recording');
   $('btn-shutter').setAttribute('aria-label', 'Stop recording');
   for (const id of ['btn-flip', 'btn-library', 'seg-photo', 'seg-video']) $(id).disabled = true;
@@ -770,6 +1094,7 @@ async function toggleRecording() {
 
 async function stopRecording() {
   const r = recorder; recorder = null;
+  applyBypass();
   clearInterval(recTimer);
   $('rec-timer').hidden = true;
   $('btn-shutter').classList.remove('recording');
@@ -923,8 +1248,11 @@ async function loadFile(file) {
   rebuildMask();
   applyParams();
   showHintOnce();
-  if (peopleKind() && detectorFor(peopleKind()).status === 'idle') resumePeople();
-  else if (!isVideo) { const t = peopleToken; await computeStill(t); rebuildMask(); applyParams(); }
+  // A saved People mode / background blur whose model has not loaded yet loads now (and, for a photo, then runs its still detection).
+  let pending = false;
+  if (peopleKind() && detectorFor(peopleKind()).status === 'idle') { resumePeople(); pending = true; }
+  if (state.blur && people.status === 'idle') { resumeBlur(); pending = true; }
+  if (!pending && !isVideo) { const t = peopleToken; await computeStill(t); rebuildMask(); applyParams(); }
 }
 
 async function loadEditImage(file) {
@@ -967,10 +1295,13 @@ async function backToCamera() {
 
 async function saveEdited() {
   if (editKind === 'image') {
-    renderer.render();
-    const full = renderFullOrNull(); // the edited picture at its loaded size (<= 4096 px)
-    try { openReview(addCapture(await toBlob('image/jpeg', 0.92, full || canvas), 'photo', 'jpg', makeHq(full))); }
-    catch (e) { if (full) releaseRender(full); toast('Could not save the photo: ' + e.message); }
+    captureBusy = true; applyBypass(); // saved with the effect even while a finger holds the original
+    try {
+      renderer.render();
+      const full = renderFullOrNull(); // the edited picture at its loaded size (<= 4096 px)
+      try { openReview(addCapture(await toBlob('image/jpeg', 0.92, full || canvas), 'photo', 'jpg', makeHq(full))); }
+      catch (e) { if (full) releaseRender(full); toast('Could not save the photo: ' + e.message); }
+    } finally { captureBusy = false; applyBypass(); }
   } else if (editKind === 'video') {
     if (exporting) { exporting.cancel = true; return; }
     exportVideo();
@@ -983,6 +1314,7 @@ function exportVideo() {
   if (!recordingSupported(canvas)) { toast('Video export is not supported on this browser.'); return; }
   const job = { cancel: false };
   exporting = job;
+  applyBypass(); // an export films the canvas: never the original
   const preview = editVideo;
   preview.pause();
 
@@ -1031,6 +1363,7 @@ function exportVideo() {
       if (tap) tap.close();
       ev.pause(); ev.removeAttribute('src'); ev.load(); ev.remove();
       exportVid = null; exporting = null;
+      applyBypass();
       if (editVideo === preview) { // still in edit mode
         renderer.setSource(preview, { live: true });
         startLoop(preview);
@@ -1041,6 +1374,125 @@ function exportVideo() {
       for (const id of ['btn-back', 'btn-pick-other']) $(id).disabled = false;
     }
   })();
+}
+
+// ---------- Adjust sheet (tone, background blur, recolor) ----------
+const rgbCss = (c) => `rgb(${c.map((v) => Math.round(v * 255)).join(',')})`;
+
+function buildToneList() {
+  const box = $('tone-list');
+  box.textContent = '';
+  TONES.forEach((t, i) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'tone'; b.dataset.tone = t.id;
+    b.setAttribute('role', 'radio'); b.setAttribute('aria-label', t.name);
+    b.innerHTML = '<span class="tone-sw"></span><span class="tone-label"></span>';
+    b.querySelector('.tone-label').textContent = t.label;
+    // The swatch is a black-to-white ramp drawn through the same tone formula the shader uses.
+    const stops = [0, 0.2, 0.4, 0.6, 0.8, 1].map((g) => `${rgbCss(toneRgb(i, g))} ${Math.round(g * 100)}%`);
+    b.querySelector('.tone-sw').style.background = `linear-gradient(135deg, ${stops.join(', ')})`;
+    b.addEventListener('click', () => { state.tone = t.id; save(); updateAdjustUI(); applyParams(); });
+    box.appendChild(b);
+  });
+}
+
+function renderRecolorList() {
+  const box = $('recolor-list');
+  box.textContent = '';
+  if (!state.selected.length) {
+    const p = document.createElement('p'); p.className = 'sec-empty'; p.textContent = 'Pick a color first, then you can show it as another color.';
+    box.appendChild(p);
+    return;
+  }
+  for (const id of state.selected) {
+    const info = chipInfo(id); if (!info) continue;
+    const as = state.recolor[id];
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'row recolor-row'; b.dataset.recolor = id;
+    b.setAttribute('aria-label', `${info.label}: ${as ? 'shown as ' + nameOfHex(as) : 'kept as is'}. Change`);
+    b.innerHTML = '<span class="dotc from"></span><span class="row-text"><b></b><small></small></span><span class="dotc to"></span><svg class="chev"><use href="#i-chevron"/></svg>';
+    b.querySelector('.from').style.background = info.hex;
+    b.querySelector('b').textContent = info.label;
+    b.querySelector('small').textContent = as ? 'Shown as ' + nameOfHex(as) : 'Kept as is';
+    const to = b.querySelector('.to');
+    if (as) to.style.background = as; else to.classList.add('same');
+    b.addEventListener('click', () => openColorSheet(id));
+    box.appendChild(b);
+  }
+}
+
+/** Refresh everything in the Adjust sheet that mirrors state (tone ring, blur switch, recolor rows) and the blur badge. */
+function updateAdjustUI() {
+  document.querySelectorAll('#tone-list [data-tone]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.tone === state.tone)));
+  const sw = $('sw-blur');
+  sw.setAttribute('aria-checked', String(state.blur));
+  $('blur-state').textContent = state.blur ? 'On' : 'Off';
+  $('rng-blur').disabled = !state.blur;
+  $('rng-blur').closest('.slider').classList.toggle('off', !state.blur);
+  $('blur-badge').hidden = !state.blur;
+  $('btn-settings').setAttribute('aria-label', state.blur ? 'Adjust colors. Background blur is on' : 'Adjust colors');
+  renderRecolorList();
+}
+
+// ---------- Color sheet ("Show as") ----------
+let colorSheetId = null;
+
+function buildColorGrid() {
+  const grid = $('color-grid');
+  grid.textContent = '';
+  PRESETS.forEach((p) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'swatch-cell'; b.setAttribute('role', 'radio'); b.dataset.hex = p.hex;
+    b.setAttribute('aria-label', p.label);
+    b.innerHTML = '<span class="sw"></span><span class="sw-label"></span>';
+    b.querySelector('.sw').style.background = p.hex;
+    b.querySelector('.sw-label').textContent = p.label;
+    b.addEventListener('click', () => { if (pressGuard) return; setRecolor(colorSheetId, p.hex); closeSheet($('sheet-color')); });
+    grid.appendChild(b);
+  });
+  // "Custom…": a transparent <input type=color> over the cell opens the native picker.
+  const c = document.createElement('div');
+  c.className = 'swatch-cell custom'; c.setAttribute('role', 'radio'); c.id = 'color-custom';
+  c.innerHTML = '<span class="sw"><svg><use href="#i-plus"/></svg></span><span class="sw-label">Custom…</span><input type="color" id="recolor-input" aria-label="Pick any color to show it as">';
+  const input = c.querySelector('input');
+  input.addEventListener('input', () => { if (colorSheetId) { setRecolor(colorSheetId, input.value); } });
+  input.addEventListener('change', () => { if (colorSheetId) { setRecolor(colorSheetId, input.value); } closeSheet($('sheet-color')); });
+  grid.appendChild(c);
+}
+
+function updateColorSheet() {
+  const id = colorSheetId, as = id && state.recolor[id];
+  $('color-keep').setAttribute('aria-checked', String(!as));
+  let isPreset = false;
+  $('color-grid').querySelectorAll('[data-hex]').forEach((b) => {
+    const on = !!as && b.dataset.hex === as; if (on) isPreset = true;
+    b.setAttribute('aria-checked', String(on));
+  });
+  const custom = $('color-custom');
+  const customOn = !!as && !isPreset;
+  custom.setAttribute('aria-checked', String(customOn));
+  const sw = custom.querySelector('.sw');
+  sw.style.background = customOn ? as : '';
+  sw.classList.toggle('filled', customOn);
+  if (customOn) $('recolor-input').value = as;
+}
+
+function openColorSheet(id) {
+  const info = chipInfo(id);
+  if (!info) return;
+  colorSheetId = id;
+  $('color-title').textContent = info.label;
+  $('color-orig').style.background = info.hex;
+  $('btn-remove-color').hidden = !(id === 'custom' || isSampledId(id));
+  updateColorSheet();
+  openSheet('sheet-color');
+}
+
+/** Show chip `id` as `hex` (null = keep as is). */
+function setRecolor(id, hex) {
+  if (!id || !chipInfo(id)) return;
+  if (hex) state.recolor[id] = hex.toLowerCase(); else delete state.recolor[id];
+  save(); renderChipsKeepScroll(); updateAdjustUI(); updateColorSheet(); applyParams();
 }
 
 // ---------- Wiring ----------
@@ -1069,7 +1521,7 @@ $('btn-save-hq').addEventListener('click', onSaveHq);
 $('btn-discard').addEventListener('click', discardReview);
 
 document.querySelectorAll('.sheet').forEach((sheet) => {
-  sheet.addEventListener('click', (e) => { if (e.target === sheet) closeSheet(sheet); });
+  sheet.addEventListener('click', (e) => { if (e.target === sheet && !pressGuard) closeSheet(sheet); });
   sheet.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => closeSheet(sheet)));
 });
 
@@ -1083,7 +1535,11 @@ function bindSlider(id, key) {
     applyParams();
   });
 }
-bindSlider('rng-tol', 'tol'); bindSlider('rng-soft', 'soft'); bindSlider('rng-face', 'faceArea'); bindSlider('rng-edge', 'bodyEdge');
+bindSlider('rng-tol', 'tol'); bindSlider('rng-soft', 'soft'); bindSlider('rng-face', 'faceArea'); bindSlider('rng-edge', 'bodyEdge'); bindSlider('rng-blur', 'blurStrength');
+
+$('sw-blur').addEventListener('click', () => setBlur(!state.blur));
+$('color-keep').addEventListener('click', () => { if (pressGuard) return; setRecolor(colorSheetId, null); closeSheet($('sheet-color')); });
+$('btn-remove-color').addEventListener('click', () => { const id = colorSheetId; closeSheet($('sheet-color')); removeColor(id); });
 
 function openPeopleSheet() {
   openSheet('sheet-people');
@@ -1091,13 +1547,16 @@ function openPeopleSheet() {
   if (cur) cur.scrollIntoView({ block: 'nearest' }); // landscape: keep the selected row visible
 }
 
+buildToneList();
+buildColorGrid();
 renderChips();
 updatePeopleUI();
+updateAdjustUI();
 updateThumb();
 applyParams();
 
 // Debug / test hook (harmless in production).
-window.__popmask = { renderer, state, faces, people, tracker, captures, camVideo, setCapture, openReview, addCapture };
+window.__popmask = { renderer, state, faces, people, tracker, captures, camVideo, setCapture, openReview, addCapture, setBlur, readSource };
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));

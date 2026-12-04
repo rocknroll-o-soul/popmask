@@ -74,6 +74,7 @@ export class PeopleSegmentation {
     this._ema = null;
     this._seen = -Infinity;
     this._lastTs = 0;
+    this.max = 0; // strongest person value in the live mask (0 = nobody): the background blur is skipped when nobody is there
   }
 
   /** Load library + the live segmenter once. Safe to call repeatedly. */
@@ -114,6 +115,7 @@ export class PeopleSegmentation {
   }
 
   _clear() {
+    this.max = 0;
     if (this.canvas.width !== 1 || this.canvas.height !== 1) { this.canvas.width = 1; this.canvas.height = 1; }
     const g = this.canvas.getContext('2d');
     g.fillStyle = '#000'; g.fillRect(0, 0, 1, 1);
@@ -137,7 +139,7 @@ export class PeopleSegmentation {
       if (p) {
         if (!this._ema || this._ema.length !== p.data.length) this._ema = Float32Array.from(p.data); // first frame: no blending
         else for (let i = 0; i < p.data.length; i++) this._ema[i] = p.data[i] * EMA_NEW + this._ema[i] * (1 - EMA_NEW);
-        paint(this.canvas, this._ema, p.w, p.h);
+        this.max = paint(this.canvas, this._ema, p.w, p.h);
         this._seen = now;
         return true;
       }

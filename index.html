@@ -32,6 +32,8 @@
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
     <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 15V4M8 8l4-4 4 4M6 12v6a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-eyedropper" viewBox="0 0 24 24"><path d="M15.2 4.3a2.6 2.6 0 0 1 3.7 3.7l-2.1 2.1-3.7-3.7zM13 7.4l3.7 3.7-7.6 7.6c-.5.5-1.1.8-1.8.9l-2.1.3.3-2.1c.1-.7.4-1.3.9-1.8z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></symbol>
   </defs>
 </svg>
@@ -51,17 +53,20 @@
     </div>
     <div class="group">
       <button id="btn-flip" class="icon-btn camera-only" type="button" aria-label="Flip camera"><svg><use href="#i-flip"/></svg></button>
-      <button id="btn-settings" class="icon-btn" type="button" aria-label="Adjust colors"><svg><use href="#i-sliders"/></svg></button>
+      <button id="btn-settings" class="icon-btn" type="button" aria-label="Adjust colors"><svg><use href="#i-sliders"/></svg><i id="blur-badge" class="badge-dot" hidden aria-hidden="true"></i></button>
     </div>
   </header>
 
+  <div id="orig-pill" class="orig-pill" role="status" hidden>Original</div>
+  <div id="sample-ring" class="sample-ring" hidden aria-hidden="true"><i></i></div>
   <div id="face-status" class="chip-note" role="status" hidden></div>
   <div id="rec-timer" class="rec-timer" role="timer" hidden><i></i><span>0:00</span></div>
   <div id="toast" role="status" aria-live="polite"></div>
 
   <!-- Bottom panel -->
   <section id="bottom">
-    <p id="hint" class="hint" hidden>Tap up to 3 colors to keep. Everything else turns gray. Swipe for more colors.</p>
+    <p id="hint" class="hint" hidden>Tap up to 3 colors to keep. Everything else turns gray. Swipe for more colors. Press and hold the picture to see the original.</p>
+    <p id="sample-banner" class="sample-banner" role="status" hidden><svg><use href="#i-eyedropper"/></svg><span>Tap the photo to pick a color</span></p>
     <div id="chips" class="chips" role="group" aria-label="Colors to keep"></div>
 
     <div id="capture-ui" class="camera-only">
@@ -102,19 +107,46 @@
     </div>
   </section>
 
-  <!-- Settings sheet -->
+  <!-- Adjust sheet: sections, scrolling body, Done always visible -->
   <section id="sheet-settings" class="sheet" hidden aria-label="Adjustments">
-    <div class="sheet-card">
+    <div class="sheet-card adjust">
       <div class="sheet-head"><h2>Adjust</h2><button class="icon-btn" type="button" data-close aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
-      <label class="slider"><span>Color range<small>How far from the picked color still counts</small></span>
-        <input id="rng-tol" type="range" min="0.02" max="0.15" step="0.005" value="0.06"></label>
-      <label class="slider"><span>Edge softness<small>Blend between color and gray</small></span>
-        <input id="rng-soft" type="range" min="0" max="0.10" step="0.005" value="0.03"></label>
-      <label id="row-face" class="slider" hidden><span>Face area<small>How much around each face the People mode covers</small></span>
-        <input id="rng-face" type="range" min="1" max="2" step="0.05" value="1.35"></label>
-      <label id="row-body" class="slider" hidden><span>Body edge<small>Soft to tight outline around people</small></span>
-        <input id="rng-edge" type="range" min="0.05" max="1" step="0.05" value="0.5"></label>
-      <button class="primary" type="button" data-close>Done</button>
+      <div id="adjust-body" class="adjust-body">
+        <section class="adj-sec" aria-labelledby="h-range">
+          <h3 id="h-range">Color range &amp; edges</h3>
+          <label class="slider"><span>Color range<small>How far from the picked color still counts</small></span>
+            <input id="rng-tol" type="range" min="0.02" max="0.15" step="0.005" value="0.06"></label>
+          <label class="slider"><span>Edge softness<small>Blend between color and gray</small></span>
+            <input id="rng-soft" type="range" min="0" max="0.10" step="0.005" value="0.03"></label>
+        </section>
+        <section class="adj-sec" aria-labelledby="h-tone">
+          <h3 id="h-tone">Tone</h3>
+          <p class="sec-note">The look of the gray parts.</p>
+          <div id="tone-list" class="tone-list" role="radiogroup" aria-label="Tone of the gray parts"></div>
+        </section>
+        <section class="adj-sec" aria-labelledby="h-blur">
+          <h3 id="h-blur">Background blur</h3>
+          <button id="sw-blur" class="switch-row" type="button" role="switch" aria-checked="false">
+            <span class="row-text"><b>Blur the background</b><small id="blur-state">Off</small></span>
+            <span class="switch" aria-hidden="true"><i></i></span>
+          </button>
+          <label class="slider"><span>Strength<small>Light to strong</small></span>
+            <input id="rng-blur" type="range" min="0" max="1" step="0.05" value="0.5"></label>
+        </section>
+        <section class="adj-sec" aria-labelledby="h-recolor">
+          <h3 id="h-recolor">Recolor</h3>
+          <p class="sec-note">Show a kept color as a different color.</p>
+          <div id="recolor-list" class="recolor-list"></div>
+        </section>
+        <section id="sec-people" class="adj-sec" aria-labelledby="h-people" hidden>
+          <h3 id="h-people">People</h3>
+          <label id="row-face" class="slider" hidden><span>Face area<small>How much around each face the People mode covers</small></span>
+            <input id="rng-face" type="range" min="1" max="2" step="0.05" value="1.35"></label>
+          <label id="row-body" class="slider" hidden><span>Body edge<small>Soft to tight outline around people</small></span>
+            <input id="rng-edge" type="range" min="0.05" max="1" step="0.05" value="0.5"></label>
+        </section>
+      </div>
+      <button class="primary adjust-done" type="button" data-close>Done</button>
     </div>
   </section>
 
@@ -128,6 +160,19 @@
         <button class="row" type="button" role="radio" aria-checked="false" data-people="face-color"><span class="row-icon"><svg><use href="#i-p-face-color"/></svg></span><span class="row-text"><b>Face · Color</b><small>Faces keep natural color.</small></span><svg class="row-check"><use href="#i-check"/></svg></button>
         <button class="row" type="button" role="radio" aria-checked="false" data-people="body-bw"><span class="row-icon"><svg><use href="#i-p-body-bw"/></svg></span><span class="row-text"><b>Body · B&amp;W</b><small>Whole people stay gray, clothes too.</small></span><svg class="row-check"><use href="#i-check"/></svg></button>
         <button class="row" type="button" role="radio" aria-checked="false" data-people="body-color"><span class="row-icon"><svg><use href="#i-p-body-color"/></svg></span><span class="row-text"><b>Body · Color</b><small>Whole people keep natural color.</small></span><svg class="row-check"><use href="#i-check"/></svg></button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Color sheet: show one kept color as another color -->
+  <section id="sheet-color" class="sheet" hidden aria-label="Show this color as">
+    <div class="sheet-card colorsheet">
+      <div class="sheet-head"><h2 class="title-with-dot"><i id="color-orig" class="title-dot"></i><span id="color-title">Red</span></h2><button class="icon-btn" type="button" data-close aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
+      <div class="color-scroll">
+        <button id="color-keep" class="row" type="button" role="radio" aria-checked="true"><span class="row-text"><b>Keep as is</b><small>Show this color as it is.</small></span><svg class="row-check"><use href="#i-check"/></svg></button>
+        <p class="sec-note">Or show it as</p>
+        <div id="color-grid" class="color-grid" role="radiogroup" aria-label="Show this color as"></div>
+        <button id="btn-remove-color" class="ghost danger" type="button" hidden>Remove this color</button>
       </div>
     </div>
   </section>
