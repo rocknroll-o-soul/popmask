@@ -151,6 +151,10 @@
       </div>
       <div class="review-actions">
         <button id="btn-save" class="primary" type="button"><svg><use href="#i-share"/></svg><span>Save to Photos</span></button>
+        <div id="hq-wrap" class="hq-wrap" hidden>
+          <button id="btn-save-hq" class="secondary" type="button" disabled><i id="hq-spin" class="spinner" aria-hidden="true" hidden></i><span id="hq-label">Save max quality</span></button>
+          <p id="hq-caption" class="hq-caption" aria-live="polite"></p>
+        </div>
         <button id="btn-discard" class="ghost" type="button">Discard</button>
       </div>
       <p class="fine" id="review-help">Tap Save to Photos, then choose Save Image or Save Video.</p>

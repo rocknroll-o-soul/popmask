@@ -1,6 +1,6 @@
 // sw.js — offline support. Bump CACHE whenever any app file changes,
 // otherwise returning visitors keep seeing the old cached version.
-const CACHE = 'popmask-v3';
+const CACHE = 'popmask-v4';
 const SHELL = [
   './', 'index.html', 'styles.css', 'app.js', 'renderer.js', 'faces.js', 'people.js', 'recorder.js',
   'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png',

@@ -1,5 +1,5 @@
 // app.js — state, UI wiring, camera/edit modes, capture and save.
-import { Renderer } from './renderer.js';
+import { Renderer, releaseRender, renderLost } from './renderer.js';
 import { FaceDetection, FaceTracker, buildMask } from './faces.js';
 import { PeopleSegmentation } from './people.js';
 import { CanvasRecorder, recordingSupported, tapElementAudio } from './recorder.js';
@@ -97,6 +97,11 @@ let editUrl = null;
 let editVideo = null;
 let stillCanvas = null;
 let exporting = null;   // {cancel: bool} while exporting a library video
+let streamProfile = null; // 'photo' | 'video': which constraint set opened the current camera stream
+let photoLong = 0;        // long side (px) of the stream the Photo profile got; > PREVIEW_MAX means Video mode should reopen a smaller one
+
+const PREVIEW_MAX = 1920; // photo mode: the on-screen canvas never renders bigger than this (smooth live view)
+const VIDEO_MAX = 1280;   // video mode: recording canvas cap
 
 // ---------- Toast ----------
 let toastTimer = 0;
@@ -431,15 +436,34 @@ function cameraErrorMessage(e) {
   return 'The camera could not start (' + ((e && e.message) || name || 'unknown error') + ').';
 }
 
-async function openStream(facing) {
+/**
+ * Photo profile: ask for the biggest stream iOS allows, then step down (4032x3024, 3840x2160, 1920x1080),
+ * then plain video:true. Video profile keeps the original single request (+ video:true) so recording is unchanged.
+ * A step that fails for any reason except a permission problem moves on to the next one.
+ */
+function cameraLadder(facing, capture) {
+  const f = { facingMode: { ideal: facing } };
+  if (capture === 'video') return [{ ...f, width: { ideal: 1920 }, height: { ideal: 1080 } }];
+  return [
+    { ...f, width: { ideal: 4032 }, height: { ideal: 3024 } },
+    { ...f, width: { ideal: 3840 }, height: { ideal: 2160 } },
+    { ...f, width: { ideal: 1920 }, height: { ideal: 1080 } },
+  ];
+}
+
+async function openStream(facing, capture) {
   const md = navigator.mediaDevices;
   if (!md || !md.getUserMedia) throw new Error('no mediaDevices');
-  try {
-    return await md.getUserMedia({ audio: false, video: { facingMode: { ideal: facing }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
-  } catch (e) {
-    if (e && e.name === 'OverconstrainedError') return await md.getUserMedia({ audio: false, video: true });
-    throw e;
+  for (const video of cameraLadder(facing, capture)) {
+    try {
+      return await md.getUserMedia({ audio: false, video });
+    } catch (e) {
+      const name = e && e.name;
+      if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'NotFoundError') throw e; // retrying cannot help
+      console.warn('Camera request failed, trying a smaller one', name || e);
+    }
   }
+  return await md.getUserMedia({ audio: false, video: true });
 }
 
 function stopCamera() {
@@ -452,7 +476,7 @@ async function startCamera() {
   if (!renderer) return false;
   stopCamera();
   try {
-    stream = await openStream(state.facing);
+    stream = await openStream(state.facing, state.capture);
   } catch (e) {
     console.warn('camera error', e);
     setMode('start');
@@ -461,11 +485,19 @@ async function startCamera() {
   }
   camVideo.srcObject = stream;
   try { await camVideo.play(); } catch (_) { /* autoplay muted should succeed; ignore */ }
+  streamProfile = state.capture;
+  {
+    const t = stream.getVideoTracks()[0];
+    const st = (t && t.getSettings && t.getSettings()) || {};
+    const w = st.width || camVideo.videoWidth || 0, h = st.height || camVideo.videoHeight || 0;
+    console.info(`PopMask camera stream: ${w}x${h} (${state.capture} profile)`);
+    if (state.capture === 'photo') photoLong = Math.max(w, h, camVideo.videoWidth || 0, camVideo.videoHeight || 0);
+  }
   editKind = null;
   setMode('camera');
   $('start-error').hidden = true;
   renderer.setSource(camVideo, { live: true });
-  renderer.setMaxLongSide(state.capture === 'video' ? 1280 : 0);
+  renderer.setMaxLongSide(state.capture === 'video' ? VIDEO_MAX : PREVIEW_MAX);
   tracker.reset(); people.reset(); stillFaces = null; stillBody = null;
   rebuildMask();
   applyParams();
@@ -503,7 +535,10 @@ async function setCapture(kind) {
   $('seg-photo').setAttribute('aria-checked', String(kind === 'photo'));
   $('seg-video').setAttribute('aria-checked', String(kind === 'video'));
   $('btn-shutter').setAttribute('aria-label', kind === 'photo' ? 'Take photo' : 'Start recording');
-  if (renderer) renderer.setMaxLongSide(kind === 'video' ? 1280 : 0);
+  if (renderer) renderer.setMaxLongSide(kind === 'video' ? VIDEO_MAX : PREVIEW_MAX);
+  // The Photo profile may have opened a stream much bigger than Video mode wants (and the other way round):
+  // reopen the camera with the right constraints. Skipped when both profiles get the same size anyway.
+  if (mode() === 'camera' && stream && streamProfile !== kind && photoLong > PREVIEW_MAX) await startCamera();
   if (kind === 'video') {
     if (!recordingSupported(canvas)) { toast('Video recording is not supported on this browser.'); return; }
     try {
@@ -523,6 +558,7 @@ function stopMic() {
 // ---------- Captures (in-memory tray) ----------
 const captures = [];
 const MAX_CAPTURES = 10;
+const HQ_KEEP = 3;      // only this many of the most recent photos keep their max-quality data (a 12 MP PNG is ~25 MB)
 let reviewing = null;
 
 function stamp() {
@@ -538,13 +574,125 @@ function snapshotThumb() {
   return c.toDataURL('image/jpeg', 0.6);
 }
 
-function addCapture(blob, kind, ext) {
+/**
+ * @param {Blob} blob the standard file (JPEG / video)
+ * @param {object|null} hq max-quality state from makeHq() for photos; null = no max quality for this capture
+ */
+function addCapture(blob, kind, ext, hq = null) {
   const file = new File([blob], `PopMask_${stamp()}.${ext}`, { type: blob.type });
-  const cap = { id: Date.now() + Math.random(), kind, file, url: URL.createObjectURL(file), thumb: snapshotThumb() };
+  const cap = { id: Date.now() + Math.random(), kind, file, url: URL.createObjectURL(file), thumb: snapshotThumb(), hq: kind === 'photo' ? hq : null };
+  if (cap.hq) cap.hq.name = file.name.replace(/\.[^.]+$/, '_max.png');
   captures.unshift(cap);
-  while (captures.length > MAX_CAPTURES) URL.revokeObjectURL(captures.pop().url);
+  while (captures.length > MAX_CAPTURES) dropCapture(captures.pop());
+  enforceHqRetention();
   updateThumb();
   return cap;
+}
+
+function dropCapture(cap) {
+  URL.revokeObjectURL(cap.url);
+  releaseHq(cap);
+}
+
+// ---------- Max quality (full-size lossless PNG) ----------
+// cap.hq = { state, canvas, blob, file, url, name, w, h, cancelled }
+//   state: 'preparing' (full-size render exists, PNG not encoded yet) | 'ready' (file can be shared)
+//        | 'failed' (encode failed) | 'unavailable' (no full-size render was possible) | 'gone' (released)
+// The full-size canvas is kept only until the PNG is encoded; the PNG blob only for the HQ_KEEP newest photos.
+
+/** Render the current frame at full source size, or return null (and warn) so the caller falls back to the preview size. */
+function renderFullOrNull() {
+  try { return renderer.renderFull(); }
+  catch (e) { console.warn('Full-resolution render failed, using the preview size instead', e); return null; }
+}
+
+function makeHq(full) {
+  if (!full) return { state: 'unavailable', canvas: null, blob: null, file: null, url: null, name: '', w: 0, h: 0, cancelled: false };
+  return { state: 'preparing', canvas: full, blob: null, file: null, url: null, name: '', w: full.width, h: full.height, cancelled: false };
+}
+
+/** Cancel any encode and drop every reference (canvas, PNG blob, object URL). */
+function releaseHq(cap) {
+  const hq = cap && cap.hq;
+  if (!hq || hq.state === 'gone') return;
+  hq.cancelled = true;
+  clearTimeout(hq.timer);
+  if (hq.canvas) { releaseRender(hq.canvas); hq.canvas = null; }
+  if (hq.url) { URL.revokeObjectURL(hq.url); hq.url = null; }
+  hq.blob = null; hq.file = null;
+  if (hq.state === 'preparing' || hq.state === 'ready') hq.state = 'gone';
+  if (reviewing === cap) updateHqUi();
+}
+
+function enforceHqRetention() {
+  let photos = 0;
+  for (const c of captures) {
+    if (c.kind !== 'photo' || !c.hq) continue;
+    if (++photos > HQ_KEEP) releaseHq(c);
+  }
+}
+
+function canvasToBlob(cv, type, q) {
+  return new Promise((res, rej) => cv.toBlob((b) => (b ? res(b) : rej(new Error('Could not encode image'))), type, q));
+}
+
+/** Encode the PNG in the background once the review sheet is up (yield to the UI first, the encode can take a second or two). */
+function scheduleHqEncode(cap) {
+  const hq = cap.hq;
+  if (!hq || hq.state !== 'preparing' || hq.scheduled) return;
+  hq.scheduled = true;
+  requestAnimationFrame(() => {
+    if (hq.cancelled) return;
+    hq.timer = setTimeout(() => encodeHq(cap), 30);
+  });
+}
+
+async function encodeHq(cap) {
+  const hq = cap.hq;
+  if (!hq || hq.cancelled || hq.state !== 'preparing') return;
+  try {
+    if (!hq.canvas || renderLost(hq.canvas)) throw new Error('the full-size picture was lost');
+    const blob = await canvasToBlob(hq.canvas, 'image/png');
+    if (hq.cancelled) return; // discarded (or aged out) while encoding: nothing to enable
+    hq.blob = blob;
+    hq.file = new File([blob], hq.name, { type: 'image/png' });
+    hq.state = 'ready';
+  } catch (e) {
+    if (hq.cancelled) return;
+    console.warn('Max quality PNG could not be prepared', e);
+    hq.state = 'failed';
+  } finally {
+    if (hq.canvas) { releaseRender(hq.canvas); hq.canvas = null; } // the pixels now live in the PNG
+  }
+  if (reviewing === cap) updateHqUi();
+}
+
+const mpText = (hq) => (hq.w * hq.h / 1e6).toFixed(1);
+const mbText = (bytes) => (bytes / 1e6).toFixed(1);
+
+function setHqCaption(main, lead = '') {
+  const c = $('hq-caption');
+  c.textContent = '';
+  if (lead) { const l = document.createElement('span'); l.className = 'cap-long'; l.textContent = lead; c.appendChild(l); }
+  c.appendChild(document.createTextNode(main));
+}
+
+/** Show the Save max quality button and its caption for the capture being reviewed. */
+function updateHqUi() {
+  const cap = reviewing, hq = cap && cap.kind === 'photo' ? cap.hq : null;
+  $('hq-wrap').hidden = !hq;
+  if (!hq) return;
+  const btn = $('btn-save-hq');
+  const lead = 'Full-size lossless ';
+  const busy = hq.state === 'preparing';
+  btn.disabled = hq.state !== 'ready';
+  btn.classList.toggle('busy', busy);
+  $('hq-spin').hidden = !busy;
+  $('hq-label').textContent = busy ? 'Preparing max quality…' : 'Save max quality';
+  if (busy) setHqCaption(`PNG · ${mpText(hq)} MP · preparing…`, lead);
+  else if (hq.state === 'ready') setHqCaption(`PNG · ${mpText(hq)} MP · ${mbText(hq.blob.size)} MB`, lead);
+  else if (hq.state === 'gone') setHqCaption('Max quality no longer available');
+  else setHqCaption('Max quality unavailable for this photo');
 }
 
 function updateThumb() {
@@ -554,9 +702,7 @@ function updateThumb() {
   if (has) $('thumb-img').src = captures[0].thumb;
 }
 
-function toBlob(type, q) {
-  return new Promise((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error('Could not encode image'))), type, q));
-}
+function toBlob(type, q, cv = canvas) { return canvasToBlob(cv, type, q); }
 
 /**
  * Body modes: re-run the sharp still segmentation on the frame being captured and render that frame
@@ -584,14 +730,19 @@ async function useSharpMaskForCapture() {
 
 async function takePhoto() {
   if (!renderer || !renderer.render()) { toast('Camera is not ready yet.'); return; }
-  let restore = null;
+  let restore = null, full = null;
   try {
     if (peopleKind() === 'body' && peopleReady()) restore = await useSharpMaskForCapture();
-    const pending = toBlob('image/jpeg', 0.92); // snapshots the canvas right now
+    // Full source resolution, same shader / colors / mask. The JPEG is encoded from it too (better than the capped preview).
+    full = renderFullOrNull();
+    const pending = toBlob('image/jpeg', 0.92, full || canvas); // snapshots the pixels right now
     if (restore) { restore(); restore = null; }
-    openReview(addCapture(await pending, 'photo', 'jpg'));
+    const cap = addCapture(await pending, 'photo', 'jpg', makeHq(full));
+    full = null; // now owned by cap.hq
+    openReview(cap);
   } catch (e) {
     if (restore) restore();
+    if (full) releaseRender(full);
     toast('Could not save the photo: ' + e.message);
   }
 }
@@ -654,19 +805,26 @@ function openReview(cap) {
   }
   m.appendChild(el);
   $('review-fallback').hidden = true;
-  $('review-help').textContent = cap.kind === 'photo'
-    ? 'Tap Save to Photos, then choose Save Image.' : 'Tap Save to Photos, then choose Save Video.';
+  $('review-help').textContent = cap.kind !== 'photo' ? 'Tap Save to Photos, then choose Save Video.'
+    : cap.hq ? 'Save to Photos = standard JPEG. Max quality = full-size lossless PNG (larger file). Then choose Save Image.'
+    : 'Tap Save to Photos, then choose Save Image.';
   $('btn-save').querySelector('span').textContent = 'Save to Photos';
+  updateHqUi();
   openSheet('sheet-review');
+  scheduleHqEncode(cap);
 }
 
-function showFallback(cap, why) {
+/** @param {File} file the file being saved (JPEG or max-quality PNG); getUrl returns its object URL */
+function showFallback(cap, why, file = cap.file, getUrl = () => cap.url) {
+  const url = getUrl();
+  const img = $('review-media').querySelector('img');
+  if (img && cap.kind === 'photo') img.src = url; // press-and-hold saves the file that was asked for
   $('review-fallback').hidden = false;
   $('review-fallback-text').textContent = (why ? why + ' ' : '') + (cap.kind === 'photo'
     ? 'Press and hold the photo above, then tap Save to Photos. Or use the download link.'
     : 'Use the download link, then find the video in Files.');
   const a = $('review-download');
-  a.href = cap.url; a.download = cap.file.name;
+  a.href = url; a.download = file.name;
 }
 
 /**
@@ -674,19 +832,28 @@ function showFallback(cap, why) {
  * during a fresh user gesture, so the File is prepared in advance and share()
  * is called synchronously from the click event.
  */
-function onSave() {
-  const cap = reviewing;
-  if (!cap) return;
-  const data = { files: [cap.file] };
+function shareFile(cap, file, getUrl) {
+  const data = { files: [file] };
   let ok = false;
   try { ok = typeof navigator.share === 'function' && (typeof navigator.canShare !== 'function' || navigator.canShare(data)); } catch (_) { ok = false; }
-  if (!ok) { showFallback(cap, 'Saving straight to Photos is not available here.'); return; }
+  if (!ok) { showFallback(cap, 'Saving straight to Photos is not available here.', file, getUrl); return; }
   let p;
-  try { p = navigator.share(data); } catch (e) { showFallback(cap, 'The share sheet could not open.'); return; }
+  try { p = navigator.share(data); } catch (e) { showFallback(cap, 'The share sheet could not open.', file, getUrl); return; }
   Promise.resolve(p).catch((e) => {
     if (e && e.name === 'AbortError') return; // user closed the share sheet: not an error
-    showFallback(cap, 'The share sheet could not open.');
+    showFallback(cap, 'The share sheet could not open.', file, getUrl);
   });
+}
+
+function onSave() {
+  const cap = reviewing;
+  if (cap) shareFile(cap, cap.file, () => cap.url);
+}
+
+function onSaveHq() {
+  const cap = reviewing, hq = cap && cap.hq;
+  if (!hq || hq.state !== 'ready' || !hq.file) return;
+  shareFile(cap, hq.file, () => hq.url || (hq.url = URL.createObjectURL(hq.file)));
 }
 
 function discardReview() {
@@ -694,7 +861,7 @@ function discardReview() {
   if (!cap) return;
   const i = captures.indexOf(cap);
   if (i >= 0) captures.splice(i, 1);
-  URL.revokeObjectURL(cap.url);
+  dropCapture(cap); // also cancels a PNG encode in progress and frees the full-size picture
   closeSheet($('sheet-review'));
   updateThumb();
 }
@@ -801,8 +968,9 @@ async function backToCamera() {
 async function saveEdited() {
   if (editKind === 'image') {
     renderer.render();
-    try { openReview(addCapture(await toBlob('image/jpeg', 0.92), 'photo', 'jpg')); }
-    catch (e) { toast('Could not save the photo: ' + e.message); }
+    const full = renderFullOrNull(); // the edited picture at its loaded size (<= 4096 px)
+    try { openReview(addCapture(await toBlob('image/jpeg', 0.92, full || canvas), 'photo', 'jpg', makeHq(full))); }
+    catch (e) { if (full) releaseRender(full); toast('Could not save the photo: ' + e.message); }
   } else if (editKind === 'video') {
     if (exporting) { exporting.cancel = true; return; }
     exportVideo();
@@ -897,6 +1065,7 @@ $('seg-video').addEventListener('click', () => setCapture('video'));
 $('btn-shutter').addEventListener('click', () => { dismissHint(); if (state.capture === 'photo') takePhoto(); else toggleRecording(); });
 $('btn-export').addEventListener('click', saveEdited);
 $('btn-save').addEventListener('click', onSave);
+$('btn-save-hq').addEventListener('click', onSaveHq);
 $('btn-discard').addEventListener('click', discardReview);
 
 document.querySelectorAll('.sheet').forEach((sheet) => {
@@ -928,7 +1097,7 @@ updateThumb();
 applyParams();
 
 // Debug / test hook (harmless in production).
-window.__popmask = { renderer, state, faces, people, tracker, captures, setCapture, openReview, addCapture };
+window.__popmask = { renderer, state, faces, people, tracker, captures, camVideo, setCapture, openReview, addCapture };
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));

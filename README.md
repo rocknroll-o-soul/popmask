@@ -47,16 +47,19 @@ Use the Home Screen icon every time. It gives a full-screen camera with no Safar
 3. The sliders button opens **Adjust**: Color range, Edge softness, and either **Face area** (Face modes) or **Body edge** (Body modes, soft to tight outline).
 4. Tap the shutter. For video, switch to **Video**, tap the shutter to start and again to stop.
 5. On the review screen tap **Save to Photos**, then choose **Save Image** or **Save Video** in the iOS share sheet.
+   For photos there is also **Save max quality** (the outlined button under it). **Save to Photos** gives a standard JPEG (small file). **Save max quality** gives the same picture as a full-size, lossless PNG (a much bigger file, roughly 20 to 30 MB for a 12 megapixel photo). It shows "Preparing max quality…" for a second or two while the PNG is made, and the caption under it shows the size. PopMask keeps max quality for your 3 most recent photos in the session; older ones say "Max quality no longer available". Videos only have the normal Save button.
 6. The picture button at the bottom left lets you pick an existing photo or video from your library and apply the effect to it.
 
 ## Updating the app
 
-If you change any file, also change `CACHE = 'popmask-v3'` in `sw.js` to a new name (for example `popmask-v4`). Otherwise phones keep showing the old cached version.
+If you change any file, also change `CACHE = 'popmask-v4'` in `sw.js` to a new name (for example `popmask-v5`). Otherwise phones keep showing the old cached version.
 
 ## Known iOS limitations
 
 - **Saving is a two-step process.** Web pages cannot write to Photos directly. Tapping **Save to Photos** opens the iOS share sheet, where you tap **Save Image** or **Save Video**. If sharing is not available, you get a download link, or you can press and hold the photo to save it.
 - **Library videos export in real time.** Exporting an existing video plays it once while recording, so a 30 second clip takes about 30 seconds. Keep the screen on and the app in the foreground.
+- **"Max quality" is not RAW.** True RAW or DNG files cannot be made by a web app: Safari only hands web pages the processed camera stream, never sensor RAW. Save max quality means the largest picture the camera stream allows (up to 4032 x 3024 where iOS offers it), saved losslessly as PNG with your color effect applied. It is not the unedited original.
+- **Big photos, smooth preview.** In Photo mode the camera asks iOS for its largest stream, but the live preview is drawn at no more than 1920 px on the long side so it stays smooth. The full-size picture is rendered once when you tap the shutter. If that fails (for example, low memory), PopMask quietly saves the preview-size photo and Save max quality is unavailable for that shot.
 - **Video format and quality.** Recordings are capped at 1280 x 720 for smooth frame rates. Safari may produce MP4 (H.264) or WebM depending on the iOS version; MP4 saves to Photos, WebM may not. Library photos are limited to 4096 pixels on the long side.
 - **Front camera** previews and saves mirrored, like the iOS Camera app.
 - **Camera stops in the background.** If you switch apps and come back, the camera restarts automatically; recording in progress is not kept if the app is backgrounded.

@@ -11,6 +11,10 @@
 // top-left-origin UVs, which keeps every source type consistent.
 
 export const MAX_TARGETS = 3;
+export const FULL_FALLBACK_LONG = 4096; // long side to retry at when a full-size render fails
+
+// canvas -> the Renderer that owns it, so releaseRender() can free the GPU memory behind a full-size render.
+const FULL = new WeakMap();
 
 const VERT = `
 attribute vec2 aPos;
@@ -238,6 +242,65 @@ export class Renderer {
     return true;
   }
 
+  /**
+   * Render the current frame ONCE at full source resolution into a separate canvas, with the same shader,
+   * parameters (colors, People mode, mirror, edge) and mask as the preview. The preview canvas is not touched,
+   * so the live view keeps its capped size. The size is capped only by what the GPU allows (texture, render buffer,
+   * viewport) and, if a bigger render fails, retried at 4096 px on the long side.
+   * The caller owns the result: call releaseRender(canvas) when done (iPhone memory!). Throws on any failure.
+   * @param {HTMLVideoElement|HTMLCanvasElement|ImageBitmap} [source] defaults to the current source
+   * @param {{maxLong?: number}} [opts] extra cap on the long side (0 = none)
+   * @returns {HTMLCanvasElement}
+   */
+  renderFull(source = this.source, { maxLong = 0 } = {}) {
+    if (!source) throw new Error('No picture to render');
+    const [sw, sh] = source instanceof HTMLVideoElement ? [source.videoWidth, source.videoHeight] : [source.width, source.height];
+    if (!sw || !sh) throw new Error('The picture has no size yet');
+    if (source instanceof HTMLVideoElement && source.readyState < 2) throw new Error('The camera frame is not ready');
+    const gl = this.gl;
+    const limit = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), gl.getParameter(gl.MAX_RENDERBUFFER_SIZE),
+      ...Array.from(gl.getParameter(gl.MAX_VIEWPORT_DIMS)));
+    const cap = Math.min(limit, maxLong || Infinity);
+    try {
+      return this._renderAt(source, sw, sh, cap);
+    } catch (e) {
+      if (Math.max(sw, sh) <= FULL_FALLBACK_LONG || cap <= FULL_FALLBACK_LONG) throw e;
+      console.warn('Full-size render failed, retrying at ' + FULL_FALLBACK_LONG + ' px', e);
+      return this._renderAt(source, sw, sh, FULL_FALLBACK_LONG);
+    }
+  }
+
+  _renderAt(source, sw, sh, cap) {
+    const k = Math.min(1, cap / Math.max(sw, sh));
+    const ow = Math.max(1, Math.round(sw * k)), oh = Math.max(1, Math.round(sh * k));
+    let src = source;
+    if (k < 1) { // too big for the GPU: shrink on the 2D canvas first
+      src = document.createElement('canvas'); src.width = ow; src.height = oh;
+      src.getContext('2d').drawImage(source, 0, 0, ow, oh);
+    }
+    const out = document.createElement('canvas');
+    let r = null;
+    try {
+      r = new Renderer(out);
+      Object.assign(r.params, this.params, { hues: this.params.hues.slice() });
+      r.setSource(src, { live: false });
+      r.setMask(this.maskCanvas);
+      if (!r.render()) throw new Error('Full-size render did not start');
+      r.readPixel(0, 0); // forces the GPU to finish, so out-of-memory shows up here and not later
+      const gl2 = r.gl;
+      if (gl2.isContextLost()) throw new Error('The graphics context was lost');
+      const err = gl2.getError();
+      if (err !== gl2.NO_ERROR) throw new Error('WebGL error ' + err + ' while rendering ' + ow + 'x' + oh);
+      if (out.width !== ow || out.height !== oh) throw new Error('Unexpected output size ' + out.width + 'x' + out.height);
+    } catch (e) {
+      if (r) freeRenderer(r);
+      out.width = out.height = 0;
+      throw e;
+    }
+    FULL.set(out, r);
+    return out;
+  }
+
   /** Read one pixel (x,y from top-left of the canvas). Used by tests/debug. */
   readPixel(x, y) {
     const gl = this.gl;
@@ -245,4 +308,22 @@ export class Renderer {
     gl.readPixels(x, this.canvas.height - 1 - y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
     return Array.from(out);
   }
+}
+
+function freeRenderer(r) {
+  try { const ext = r.gl.getExtension('WEBGL_lose_context'); if (ext) ext.loseContext(); } catch (_) { /* ignore */ }
+}
+
+/** Free the GPU memory behind a canvas returned by renderFull(). Safe to call twice. */
+export function releaseRender(canvas) {
+  if (!canvas) return;
+  const r = FULL.get(canvas);
+  if (r) { freeRenderer(r); FULL.delete(canvas); }
+  canvas.width = 0; canvas.height = 0;
+}
+
+/** True when a renderFull() canvas lost its graphics context (its pixels are gone). */
+export function renderLost(canvas) {
+  const r = FULL.get(canvas);
+  return !!r && r.gl.isContextLost();
 }

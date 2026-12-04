@@ -132,6 +132,12 @@ svg { width: 24px; height: 24px; flex: none; }
 .primary:active { opacity: .85; }
 .ghost { min-height: 48px; border-radius: 24px; background: var(--glass); font-size: 16px; font-weight: 600; padding: 0 24px; display: inline-flex; align-items: center; justify-content: center; text-decoration: none; color: #fff; }
 .link { width: 100%; }
+/* Secondary action: outlined, so it never reads as the white primary button next to it. */
+.secondary { width: 100%; min-height: 52px; border-radius: 26px; background: transparent; box-shadow: inset 0 0 0 2px rgba(255,255,255,.85); color: #fff; font-size: 17px; font-weight: 700; padding: 0 20px; display: inline-flex; align-items: center; justify-content: center; gap: 10px; white-space: nowrap; }
+.secondary:active:not(:disabled) { background: rgba(255,255,255,.14); }
+.secondary.busy:disabled { opacity: .85; }
+.spinner { width: 18px; height: 18px; flex: none; border-radius: 50%; border: 2.5px solid rgba(255,255,255,.3); border-top-color: #fff; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 
 /* Overlays and sheets */
 .overlay { position: absolute; inset: 0; z-index: 20; background: #000; display: grid; place-items: center;
@@ -160,6 +166,8 @@ input[type="range"] { width: 100%; height: 44px; accent-color: #fff; margin: 0; 
 .review-media { flex: 1 1 0; min-height: 120px; position: relative; margin: 44px 0 12px; }
 .review-media img, .review-media video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; border-radius: 12px; -webkit-touch-callout: default; -webkit-user-select: auto; user-select: auto; }
 .review-actions { display: flex; flex-direction: column; gap: 10px; position: relative; z-index: 3; flex: none; }
+.hq-wrap { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.hq-caption { margin: 0; font-size: 13px; line-height: 1.3; color: var(--muted); text-align: center; }
 .fallback { background: var(--glass); border-radius: 14px; padding: 12px 14px; font-size: 14px; line-height: 1.4; display: flex; flex-direction: column; gap: 10px; }
 .fallback p { margin: 0; }
 
@@ -209,8 +217,10 @@ input[type="range"] { width: 100%; height: 44px; accent-color: #fff; margin: 0; 
   .slider small { display: none; }
   .review .sheet-card { display: flex; gap: 8px; }
   .review-media { margin: 0 0 0 56px; min-height: 40px; }
-  .review-actions { flex-direction: row; }
-  .review-actions > button { flex: 1; }
+  .review-actions { flex-direction: row; align-items: flex-start; gap: 10px; }
+  .review-actions > button, .review-actions > .hq-wrap { flex: 1; min-width: 0; }
+  .review-actions .primary, .review-actions .secondary, .review-actions .ghost { padding: 0 12px; min-height: 48px; font-size: 16px; }
+  .cap-long { display: none; }
   #review-help { display: none; }
   .fallback { padding: 8px 12px; gap: 6px; }
 }
