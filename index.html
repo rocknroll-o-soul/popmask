@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <title>PopMask</title>
+  <meta name="theme-color" content="#000000">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="PopMask">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-face" viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="9.5" cy="10.5" r="1.1" fill="currentColor"/><circle cx="14.5" cy="10.5" r="1.1" fill="currentColor"/><path d="M9 15c1.6 1.4 4.4 1.4 6 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-flip" viewBox="0 0 24 24"><path d="M20 7h-3.2l-1.3-2h-7L7.2 7H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M9 13a3 3 0 0 1 5.2-2M15 13a3 3 0 0 1-5.2 2M14.5 9v2h-2M9.5 17v-2h2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/><circle cx="15" cy="7" r="2.2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="9" cy="17" r="2.2" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+    <symbol id="i-photos" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="9" cy="10" r="1.6" fill="currentColor"/><path d="M4 17l5-4.5 3.5 3 3-2.5 4.5 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
+    <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 15V4M8 8l4-4 4 4M6 12v6a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></symbol>
+  </defs>
+</svg>
+
+<main id="app" data-mode="start" data-capture="photo">
+  <div id="stage">
+    <canvas id="view" aria-label="Camera preview"></canvas>
+  </div>
+
+  <!-- Top bar -->
+  <header id="topbar">
+    <div class="group">
+      <button id="btn-back" class="icon-btn edit-only" type="button" aria-label="Back to camera"><svg><use href="#i-back"/></svg></button>
+      <button id="btn-face" class="pill" type="button" aria-pressed="false">
+        <svg><use href="#i-face"/></svg><span>Face mask</span><span class="state" id="face-state">Off</span>
+      </button>
+    </div>
+    <div class="group">
+      <button id="btn-flip" class="icon-btn camera-only" type="button" aria-label="Flip camera"><svg><use href="#i-flip"/></svg></button>
+      <button id="btn-settings" class="icon-btn" type="button" aria-label="Adjust colors"><svg><use href="#i-sliders"/></svg></button>
+    </div>
+  </header>
+
+  <div id="face-status" class="chip-note" role="status" hidden></div>
+  <div id="rec-timer" class="rec-timer" role="timer" hidden><i></i><span>0:00</span></div>
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <!-- Bottom panel -->
+  <section id="bottom">
+    <p id="hint" class="hint" hidden>Tap up to 3 colors to keep. Everything else turns gray. Swipe for more colors.</p>
+    <div id="chips" class="chips" role="group" aria-label="Colors to keep"></div>
+
+    <div id="capture-ui" class="camera-only">
+      <div class="seg" role="radiogroup" aria-label="Capture mode">
+        <button id="seg-photo" type="button" role="radio" aria-checked="true">Photo</button>
+        <button id="seg-video" type="button" role="radio" aria-checked="false">Video</button>
+      </div>
+      <div class="controls">
+        <button id="btn-library" class="side-btn" type="button" aria-label="Edit a photo or video from your library"><svg><use href="#i-photos"/></svg></button>
+        <button id="btn-shutter" class="shutter" type="button" aria-label="Take photo"><span></span></button>
+        <button id="btn-thumb" class="side-btn thumb" type="button" aria-label="Recent captures" hidden><img id="thumb-img" alt=""></button>
+        <span id="thumb-spacer" class="side-btn spacer" aria-hidden="true"></span>
+      </div>
+    </div>
+
+    <div id="edit-ui" class="edit-only">
+      <div id="progress" class="progress" hidden><i></i></div>
+      <p id="edit-note" class="hint" hidden>Export plays the clip once in real time, so it takes as long as the clip.</p>
+      <button id="btn-export" class="primary" type="button">Save photo</button>
+      <button id="btn-pick-other" class="ghost" type="button">Choose another</button>
+    </div>
+  </section>
+
+  <!-- Start screen -->
+  <section id="start" class="overlay">
+    <div class="start-inner">
+      <div class="start-copy">
+      <svg class="logo" viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="44" fill="#9a9aa0"/><path d="M60 60 L60 16 A44 44 0 0 1 98.1 38 Z" fill="#ff2d3d"/><circle cx="60" cy="60" r="24" fill="#16161a"/><circle cx="60" cy="60" r="8" fill="#9a9aa0"/></svg>
+      <h1>PopMask</h1>
+      <p class="lead">Keep one to three colors. Everything else turns gray. Faces can stay gray too.</p>
+      </div>
+      <div class="start-actions">
+      <button id="btn-start" class="primary" type="button">Start camera</button>
+      <button id="btn-start-edit" class="ghost" type="button">Edit a photo or video</button>
+      <div id="start-error" class="error-box" role="alert" hidden></div>
+      <p class="fine">Everything runs on your phone. Nothing is uploaded.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Settings sheet -->
+  <section id="sheet-settings" class="sheet" hidden aria-label="Adjustments">
+    <div class="sheet-card">
+      <div class="sheet-head"><h2>Adjust</h2><button class="icon-btn" type="button" data-close aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
+      <label class="slider"><span>Color range<small>How far from the picked color still counts</small></span>
+        <input id="rng-tol" type="range" min="0.02" max="0.15" step="0.005" value="0.06"></label>
+      <label class="slider"><span>Edge softness<small>Blend between color and gray</small></span>
+        <input id="rng-soft" type="range" min="0" max="0.10" step="0.005" value="0.03"></label>
+      <label class="slider"><span>Face area<small>How much around each face turns gray</small></span>
+        <input id="rng-face" type="range" min="1" max="2" step="0.05" value="1.35"></label>
+      <button class="primary" type="button" data-close>Done</button>
+    </div>
+  </section>
+
+  <!-- Recent captures tray -->
+  <section id="sheet-tray" class="sheet" hidden aria-label="Recent captures">
+    <div class="sheet-card">
+      <div class="sheet-head"><h2>This session</h2><button class="icon-btn" type="button" data-close aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
+      <div id="tray-grid" class="tray-grid"></div>
+    </div>
+  </section>
+
+  <!-- Review sheet -->
+  <section id="sheet-review" class="sheet review" hidden aria-label="Review capture">
+    <div class="sheet-card">
+      <button id="btn-review-close" class="icon-btn review-close" type="button" data-close aria-label="Close and keep for later"><svg><use href="#i-close"/></svg></button>
+      <div id="review-media" class="review-media"></div>
+      <div id="review-fallback" class="fallback" hidden>
+        <p id="review-fallback-text"></p>
+        <a id="review-download" class="ghost link" download>Download file</a>
+      </div>
+      <div class="review-actions">
+        <button id="btn-save" class="primary" type="button"><svg><use href="#i-share"/></svg><span>Save to Photos</span></button>
+        <button id="btn-discard" class="ghost" type="button">Discard</button>
+      </div>
+      <p class="fine" id="review-help">Tap Save to Photos, then choose Save Image or Save Video.</p>
+    </div>
+  </section>
+</main>
+
+<input id="file-input" type="file" accept="image/*,video/*" hidden>
+<script type="module" src="app.js"></script>
+</body>
+</html>
